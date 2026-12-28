@@ -1,0 +1,92 @@
+namespace limpia_blood
+
+// Todo lo que destruye algo pasa por este archivo. Cada función devuelve el motivo si no se pudo.
+
+/// Qué hay en una ruta ahora mismo: si otro archivo ocupa su lugar, cambia.
+pub fn identity(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.file_id() } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Apunta qué se le enseñó a la persona al preguntar. Sin esto no se borra nada.
+pub fn seal(mut item: Item) needs { std.sys.Fs } {
+    item.ids.clear()
+    for p in item.paths { item.ids.push(identity(p)) }
+}
+
+pub fn clean(item: Item, home: str, in_use: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Process, Mac, AppKit } {
+    if item.ids.len() != item.paths.len() { return .Some("Falta confirmarlo") }
+    for i in 0..item.paths.len() {
+        // Los datos de una app cambian solos; `uninstall` los comprueba por su nombre.
+        if i > 0 && item.action is .App { .. } { break }
+        if item.ids[i].is_none() || identity(item.paths[i]) != item.ids[i] { return .Some("Cambió desde que lo confirmaste. Vuelve a analizar") }
+    }
+    // Si no avisaba nada al elegirlo pero alguien empezó a trabajar ahí, no se toca.
+    if item.warning.is_none() && item.action is .Delete && !item.paths.is_empty() {
+        let project = std.path.parent(item.paths[0]) ?? "/"
+        if item.idle_days.is_some() { for f in in_use { if under(f, project) { return .Some("Un programa empezó a trabajar ahí") } } }
+    }
+    let running = running_apps()
+    for r in running {
+        if item.app is .Some(a) { if r.bundle == a { return .Some("Se abrió ${r.name}. Ciérrala y vuelve a intentarlo") } }
+        for p in item.paths { if under(r.bundle, p) { return .Some("${r.name} está abierta. Ciérrala y vuelve a intentarlo") } }
+    }
+    match item.action {
+        .Delete => { for p in item.paths { if delete(p, home) is .Some(why) { return .Some(why.clone()) } }; .None }
+        .Trash => { for p in item.paths { if trash(p, home) is .Some(why) { return .Some(why.clone()) } }; .None }
+        .App { id } => uninstall(item.paths, id, home) { p => move_to_trash(p) }
+        .EmptyTrash => {
+            let folder = "$home/.Trash"
+            if !is_canonical(folder) { return .Some("La Papelera es un enlace a otro lugar") }
+            let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return .Some("macOS no dio permiso para borrarlo") }
+            for e in entries { if remove("$folder/${e.name}") is .Some(why) { return .Some(why.clone()) } }
+            .None
+        }
+        .Simulator { id } => if run("/usr/bin/xcrun", ["simctl", "erase", id.clone()]).is_some() { .None } else { .Some("Xcode no pudo borrarlo") }
+        .Docker => {
+            let .Some(program) = docker_program() else { return .Some("No encontré Docker") }
+            if !docker_is_local(program) { return .Some("Tu Docker apunta a otro equipo") }
+            if run(program, ["builder", "prune", "-af"]).is_some() && run(program, ["image", "prune", "-af"]).is_some() { .None }
+            else { .Some("Docker no respondió. Revisa que esté abierto") }
+        }
+    }
+}
+
+/// Para siempre, y solo lo que las reglas reconocen en este mismo momento.
+pub fn delete(path: str, home: str) -> Option<str> needs { std.sys.Fs, Mac } {
+    if !cleanable(path, home) { return .Some("Cambió desde el análisis. Vuelve a analizar") }
+    remove(path)
+}
+
+pub fn trash(path: str, home: str) -> Option<str> needs { std.sys.Fs, Mac, AppKit } {
+    if protected(path, home) is .Some(why) { return .Some(why.clone()) }
+    if move_to_trash(path) && !exists(path) { .None } else { .Some("macOS no pudo moverlo a la Papelera") }
+}
+
+/// Quita una app: primero la app y solo si de verdad salió, sus datos. `paths[0]` es la app.
+/// `move_out` la manda a la Papelera; las pruebas usan otra carpeta.
+pub fn uninstall(paths: [str], id: str, home: str, move_out: |str| -> bool) -> Option<str> needs { std.sys.Fs, std.sys.Process, Mac, AppKit } {
+    if paths.len == 0 || !removable_app(paths[0], home) || (bundle_id(paths[0]) ?? "") != id { return .Some("Cambió desde que lo confirmaste. Vuelve a analizar") }
+    let app = paths[0].clone()
+    if !move_out(app) || exists(app) { return .Some("macOS no dejó quitar la app y no toqué sus datos. Dame acceso a Gestión de apps y vuelve a intentarlo") }
+    if paths.len == 1 { return .None }
+    if app_for(id) is .Some(other) {
+        if other != app && !under(other, "$home/.Trash") && exists(other) { return .Some("La app ya está en la Papelera. Hay otra copia en $other, así que dejé sus datos") }
+    }
+    let known = leftovers(id, stem(app), home)
+    let left: Vec<str> = []
+    for i in 1..paths.len {
+        let p = paths[i]
+        if !exists(p) { continue }
+        if !one_of(p, known) || !is_canonical(p) || !move_out(p) || exists(p) { left.push(relative_to(p, home) ?? p.clone()) }
+    }
+    if left.is_empty() { .None } else { .Some("La app ya está en la Papelera, pero quedó ${std.text.join(left, ", ")}") }
+}
+
+/// `remove_tree` no sigue enlaces simbólicos: quita el enlace y deja intacto su destino.
+fn remove(path: str) -> Option<str> needs { std.sys.Fs } {
+    let why = try { std.sys.Fs.remove_tree(path)?; "" } catch { std.sys.IoError { kind, path } => match kind {
+        .Denied | .NotPermitted => "macOS no dio permiso para borrarlo",
+        _ => "No se pudo borrar $path",
+    } }
+    if !why.is_empty() { .Some(why) } else if exists(path) { .Some("Otro programa lo volvió a crear") } else { .None }
+}

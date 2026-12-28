@@ -1,0 +1,51 @@
+namespace limpia_blood
+
+fn proc(pid: i32, path: str, cpu_s: u64, memory: u64) -> Process {
+    Process { pid, path: path.clone(), cpu_ns: cpu_s * 1000000000, memory, started: 1000 + pid.to_u64(), written: 0 }
+}
+
+test "junta los ayudantes con su app y mide la CPU entre muestras" {
+    let chrome = "/Applications/Google Chrome.app"
+    let helper = "$chrome/Contents/Frameworks/F.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
+    let main = "$chrome/Contents/MacOS/Google Chrome"
+    let before = Sample { processes: [proc(1, main, 100, 0), proc(2, helper, 50, 0)], at_ns: 1000000000 }
+    let now = Sample { processes: [
+        proc(1, main, 101, 300), proc(2, helper, 50, 200), proc(3, "/usr/local/bin/node", 0, 50),
+        proc(5, "/private/var/folders/x/code_sign_clone/Google Chrome.app.bundle/Contents/MacOS/Google Chrome", 0, 0),
+        proc(4, "/System/Library/PrivateFrameworks/X.framework/photoanalysisd", 7, 10),
+    ], at_ns: 3000000000 }
+    let running: Vec<Running> = [Running { bundle: chrome.clone(), name: "Google Chrome", kind: .Window, pid: 1 }]
+    let apps = group(now, .Some(before), running)
+    apps.sort_by { a, b => a.name.cmp(b.name) }
+    assert apps.len() == 3
+    assert apps[0].name == "Google Chrome"
+    assert apps[0].processes == 3
+    assert apps[0].memory == 500
+    assert apps[0].cpu_now > 49.9 && apps[0].cpu_now < 50.1
+    assert apps[0].cpu_ns == 151000000000
+    assert apps[1].name == "node" && apps[1].kind == AppKind.Background
+    assert apps[2].kind == AppKind.System
+}
+
+test "mide los procesos de verdad" {
+    provide { std.sys.Host, Mac } {
+        let me = std.sys.Process.pid()
+        let found = false
+        for p in sample().processes {
+            if p.pid.to_u64() == me.to_u64() { found = true; assert p.memory > 1000000 && p.started > 1700000000 }
+        }
+        assert found
+        let (total, _swap) = memory()
+        assert total > 1000000000
+    }
+}
+
+test "AppKit dice qué apps hay abiertas" {
+    provide { std.sys.Host, AppKit } {
+        let finder = false
+        for r in running_apps() { if r.bundle == "/System/Library/CoreServices/Finder.app" { finder = true; assert r.kind == AppKind.Window && r.pid > 0 } }
+        assert finder
+        assert (app_for("com.apple.finder") ?? "") == "/System/Library/CoreServices/Finder.app"
+        assert app_for("com.no.existe.jamas").is_none()
+    }
+}

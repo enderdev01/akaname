@@ -1,0 +1,232 @@
+namespace limpia_blood
+
+// Qué se puede borrar y con qué prueba. El escaneo propone con estas reglas y el borrado las vuelve a comprobar.
+
+
+pub const ARTIFACT_KINDS: u8 = 12u8
+
+/// Texto de cada clase de carpeta regenerable, por su número.
+pub fn artifact_label(kind: u8) -> str {
+    match kind {
+        0u8 => "node_modules",
+        1u8 => ".next y similares",
+        2u8 => "target",
+        3u8 => "Library de Unity",
+        4u8 => "bin y obj de .NET",
+        5u8 => "build de Gradle",
+        6u8 => "build de Flutter",
+        7u8 => "Pods de iOS",
+        8u8 => "Entornos de Python",
+        9u8 => "vendor de PHP",
+        10u8 => "Caché de Godot",
+        _ => "Caché de Unreal",
+    }
+}
+
+pub fn artifact_restore(kind: u8) -> str {
+    match kind {
+        0u8 => "Vuelve con npm install",
+        1u8 => "Se crea al compilar la web",
+        2u8 => "Vuelve con cargo build o mvn package",
+        3u8 => "Unity la importa al abrir el proyecto; puede tardar",
+        4u8 => "Vuelve con dotnet build",
+        5u8 => "Vuelve con gradle build",
+        6u8 => "Vuelve con flutter pub get",
+        7u8 => "Vuelve con pod install",
+        8u8 => "Vuelve con pip install",
+        9u8 => "Vuelve con composer install",
+        10u8 => "Godot la crea al abrir",
+        _ => "Unreal la crea al abrir",
+    }
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind == std.sys.FileKind.File } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+fn any_file(parent: str, names: [str]) -> bool needs { std.sys.Fs } {
+    for name in names { if is_file(std.path.join(parent, name)) { return true } }
+    false
+}
+
+fn has_ending(parent: str, ending: str) -> bool needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(parent)? } catch { std.sys.IoError { .. } => [] }
+    for e in entries { if e.name.ends_with(ending) { return true } }
+    false
+}
+
+/// Clase de carpeta regenerable, solo si al lado está el archivo que prueba qué herramienta la creó.
+pub fn artifact(parent: str, name: str) -> Option<u8> needs { std.sys.Fs } {
+    let kind: Option<u8> = match name {
+        "node_modules" => if any_file(parent, ["package.json"]) { .Some(0u8) } else { .None },
+        ".next" | ".nuxt" | ".svelte-kit" | ".turbo" | ".parcel-cache" | ".angular" | ".astro" =>
+            if any_file(parent, ["package.json"]) { .Some(1u8) } else { .None },
+        "target" => if any_file(parent, ["Cargo.toml", "pom.xml"]) { .Some(2u8) } else { .None },
+        "Library" => if any_file(parent, ["ProjectSettings/ProjectVersion.txt"]) { .Some(3u8) } else { .None },
+        "bin" | "obj" => if any_file(parent, ["obj/project.assets.json"]) { .Some(4u8) } else { .None },
+        "build" => if any_file(parent, ["build.gradle", "build.gradle.kts"]) { .Some(5u8) }
+            else if any_file(parent, ["pubspec.yaml"]) { .Some(6u8) } else { .None },
+        ".gradle" => if any_file(parent, ["build.gradle", "build.gradle.kts"]) { .Some(5u8) } else { .None },
+        ".dart_tool" => if any_file(parent, ["pubspec.yaml"]) { .Some(6u8) } else { .None },
+        "Pods" => if any_file(parent, ["Podfile.lock"]) { .Some(7u8) } else { .None },
+        ".venv" | "venv" => if any_file(parent, ["requirements.txt", "pyproject.toml", "Pipfile"]) { .Some(8u8) } else { .None },
+        "vendor" => if any_file(parent, ["composer.lock"]) { .Some(9u8) } else { .None },
+        ".godot" => if any_file(parent, ["project.godot"]) { .Some(10u8) } else { .None },
+        "Intermediate" | "DerivedDataCache" => if has_ending(parent, ".uproject") { .Some(11u8) } else { .None },
+        _ => .None,
+    }
+    // Los plugins y temas de WordPress se instalan con sus dependencias dentro: sin ellas dejan de funcionar.
+    if kind.is_some() && "$parent/".contains("/wp-content/") { return .None }
+    kind
+}
+
+pub struct ToolCache { path: str, title: str, restore: str, suggested: bool = true }
+
+pub fn tool_caches() -> Vec<ToolCache> {
+    let again = "Se descarga otra vez al instalar"
+    let slow = "La próxima compilación tardará más"
+    [
+        ToolCache { path: ".npm/_npx", title: "npx", restore: "Se descarga otra vez al usar npx" },
+        ToolCache { path: ".npm/_cacache", title: "npm", restore: again.clone() },
+        ToolCache { path: "Library/pnpm/store", title: "pnpm, almacén", restore: again.clone() },
+        ToolCache { path: "Library/Caches/pnpm", title: "pnpm, caché", restore: again.clone() },
+        ToolCache { path: "Library/Caches/Yarn", title: "Yarn", restore: again.clone() },
+        ToolCache { path: ".bun/install/cache", title: "Bun", restore: again.clone() },
+        ToolCache { path: ".gradle/caches", title: "Gradle", restore: slow.clone() },
+        ToolCache { path: ".cargo/registry", title: "Cargo", restore: "Se descarga otra vez al compilar" },
+        ToolCache { path: ".cache/uv", title: "uv", restore: again.clone() },
+        ToolCache { path: "Library/Caches/pip", title: "pip", restore: again.clone() },
+        ToolCache { path: "Library/Caches/go-build", title: "Go", restore: slow.clone() },
+        ToolCache { path: "Library/Caches/Homebrew", title: "Homebrew", restore: "Instaladores ya usados" },
+        ToolCache { path: "Library/Caches/CocoaPods", title: "CocoaPods", restore: again.clone() },
+        ToolCache { path: "Library/Caches/electron", title: "Electron", restore: again.clone() },
+        ToolCache { path: "Library/Caches/node-gyp", title: "node-gyp", restore: again.clone() },
+        ToolCache { path: "Library/Developer/Xcode/DerivedData", title: "Xcode, DerivedData", restore: slow.clone() },
+        ToolCache { path: "Library/Developer/Xcode/iOS DeviceSupport", title: "Xcode, soporte de dispositivos", restore: "Se copia otra vez al conectar el iPhone", suggested: false },
+        ToolCache { path: "Library/Caches/ms-playwright", title: "Navegadores de Playwright", restore: "Requiere npx playwright install", suggested: false },
+    ]
+}
+
+/// Cachés que Chromium y Electron crean dentro de «Application Support», junto a los datos del usuario.
+pub const CHROMIUM_CACHES: [str; 11] = ["Cache", "Code Cache", "GPUCache", "CachedData", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "CachedExtensionVSIXs"]
+const CHROMIUM_PROOFS: [str; 5] = ["Local State", "Preferences", "Local Storage", "Code Cache", "GPUCache"]
+pub const COOKIE_FILES: [str; 5] = ["Cookies", "Cookies-journal", "cookies.sqlite", "cookies.sqlite-wal", "Cookies.binarycookies"]
+
+pub const BROWSER_NAMES: [str; 5] = ["Google Chrome", "Brave", "Microsoft Edge", "Firefox", "Safari"]
+pub const BROWSER_FOLDERS: [str; 5] = [
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/BraveSoftware/Brave-Browser",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Firefox/Profiles",
+    "Library/Containers/com.apple.Safari/Data/Library",
+]
+
+pub fn one_of(name: str, names: [str]) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+/// `path` es `dir` o está dentro. Compara carpetas enteras: «/a/bc» no está en «/a/b».
+pub fn under(path: str, dir: str) -> bool {
+    if dir == "/" { return path.starts_with("/") }
+    path.starts_with(dir) && (path.len() == dir.len() || path.byte(dir.len()) == 47u8)
+}
+
+/// Ruta desde `dir`, vacía si es la misma.
+pub fn relative_to(path: str, dir: str) -> Option<str> {
+    if !under(path, dir) { return .None }
+    if path.len() == dir.len() { return .Some("") }
+    let from = if dir == "/" { 1 } else { dir.len() + 1 }
+    .Some(path[from..path.len()].clone())
+}
+
+/// Carpetas de `home` donde se buscan proyectos: ni ocultas ni de las apps.
+pub fn may_hold_projects(name: str) -> bool {
+    !name.starts_with(".") && name != "Library" && name != "Applications"
+}
+
+fn from_apple(owner: str) -> bool {
+    owner.starts_with("com.apple.") || one_of(owner, ["CloudKit", "PassKit", "FamilyCircle", "askpermissiond"])
+}
+
+/// Lo único que se borra sin pasar por la Papelera. Se comprueba al proponer y otra vez justo antes de borrar.
+pub fn cleanable(path: str, home: str) -> bool needs { std.sys.Fs, Mac } {
+    let .Some(rel) = relative_to(path, home) else { return false }
+    // Un enlace simbólico en cualquier parte de la ruta llevaría a otro sitio.
+    if rel.is_empty() || !is_canonical(path) { return false }
+    let parts = rel.split("/")
+    let n = parts.len()
+    let parent = std.path.parent(path) ?? "/"
+
+    if may_hold_projects(parts[0]) {
+        for p in parts { if p.ends_with(".app") { return false } }
+        return artifact(parent, parts[n - 1]).is_some()
+    }
+    for c in tool_caches() { if c.path == rel { return true } }
+    if one_of(parts[n - 1], COOKIE_FILES) {
+        for folder in BROWSER_FOLDERS { if under(rel, folder) { return true } }
+        return false
+    }
+    if parts[0] != "Library" || n < 3 { return false }
+    if parts[1] == "Logs" { return n == 3 }
+    if parts[1] == "Caches" { return n == 3 && !from_apple(parts[2]) }
+    if parts[1] == "Containers" {
+        return n == 6 && parts[3] == "Data" && parts[4] == "Library" && parts[5] == "Caches" && !from_apple(parts[2])
+    }
+    if parts[1] == "Application Support" && n >= 4 && one_of(parts[n - 1], CHROMIUM_CACHES) {
+        for proof in CHROMIUM_PROOFS {
+            if proof != parts[n - 1] && exists(std.path.join(parent, proof)) { return true }
+        }
+    }
+    false
+}
+
+/// Carpetas que por dentro son una sola cosa: quitarles una pieza las rompe.
+const BUNDLES: [str; 12] = [".app", ".photoslibrary", ".musiclibrary", ".tvlibrary", ".aplibrary", ".framework", ".sparsebundle", ".backupbundle", ".fcpbundle", ".imovielibrary", ".logicx", ".band"]
+/// Llaves, contraseñas y la configuración de tu terminal.
+const SECRETS: [str; 21] = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", ".netrc", ".npmrc", ".pypirc", ".gitconfig", ".git-credentials", ".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile", ".CFUserTextEncoding", ".gem", ".terraform.d"]
+/// Datos de macOS dentro de «Application Support» que no llevan `com.apple` en el nombre.
+const SYSTEM_SUPPORT: [str; 17] = ["AddressBook", "CallHistoryDB", "CallHistoryTransactions", "CloudDocs", "Dock", "DifferentialPrivacy", "FileProvider", "Knowledge", "MobileSync", "SyncServices", "Animoji", "iCloud", "icdd", "locationaccessstored", "networkserviceproxy", "ScreenTimeAgent", "TrustedPeersHelper"]
+
+fn bundled(name: str) -> bool {
+    let low = name.lower()
+    for b in BUNDLES { if low.ends_with(b) { return true } }
+    false
+}
+
+/// Por qué no se puede mover a la Papelera, o nada si se puede.
+pub fn protected(path: str, home: str) -> Option<str> needs { Mac } {
+    if under(home, path) { return .Some("Contiene tu carpeta personal") }
+    if !is_canonical(path) { return .Some("Es un enlace a otro lugar") }
+    let all = path.split("/")
+    for i in 0..all.len() - 1 { if bundled(all[i]) { return .Some("Es una pieza de «${all[i]}». Quitarla la rompería") } }
+    let last = all[all.len() - 1].lower()
+    if last.ends_with(".photoslibrary") { return .Some("Son todas tus fotos. Bórralas desde Fotos") }
+    if last.ends_with(".backupbundle") || last.ends_with(".backupdb") { return .Some("Es una copia de Time Machine") }
+    if removable_app(path, home) { return .Some("Es una app: hay que desinstalarla entera") }
+
+    let .Some(rel) = relative_to(path, home) else {
+        // /Volumes/DISCO/algo. En otro disco también puede haber un macOS o copias de seguridad.
+        let external = under(path, "/Volumes") && all.len() > 3
+        if external && one_of(all[3], ["System", "Library", "Users", "Applications", "private", "usr", "bin", "sbin", "Backups.backupdb"]) { return .Some("Parece otro macOS o una copia de seguridad") }
+        if external && all[3].starts_with(".") { return .Some("La usa macOS en ese disco") }
+        return if external { .None } else { .Some("Es parte de macOS") }
+    }
+    let parts = rel.split("/")
+    let n = parts.len()
+    if n == 1 && one_of(parts[0], ["Library", "Applications", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public", ".config", ".local", ".Trash"]) {
+        return .Some("macOS la necesita. Entra y elige qué borrar")
+    }
+    if parts[0] == ".Trash" { return .Some("Ya está en la Papelera") }
+    if one_of(parts[0], SECRETS) { return .Some("Guarda tus llaves o tu configuración") }
+    if parts[0] != "Library" { return .None }
+    // En Library se permite por lista: lo que no se conoce, se queda.
+    if n == 2 { return .Some("La usan tus apps. Entra y elige qué borrar") }
+    if parts[1] == "Developer" { return .None }
+    if from_apple(parts[2]) || one_of(parts[2], SYSTEM_SUPPORT) { return .Some("Guarda datos de macOS") }
+    if one_of(parts[1], ["Caches", "Logs", "Application Support", "Containers"]) { .None } else { .Some("Guarda datos que tus apps no pueden recuperar") }
+}

@@ -1,0 +1,609 @@
+namespace limpia_blood
+
+// Cada cambio del estado. Nunca borra: solo prepara el `Job` que lo hará tras confirmar.
+
+pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, Mac } {
+    match move msg {
+        .Show { screen } => {
+            if screen == Screen.Explore { let path = s.explore.path.clone(); s.navigate(path) }
+            else { s.screen = screen; if screen == Screen.Resources { s.measure() } }
+        }
+        .Open { path } => { s.menu = .None; s.visit(path) }
+        .Back => s.go_back()
+        .Forward => s.go_forward()
+        .Up => s.go_up()
+        .Reveal { path } => { s.menu = .None; s.jobs.push(.Reveal { path }) }
+        .Copy { path } => { s.menu = .None; s.clipboard = .Some(path) }
+        .Ask { items } => { s.menu = .None; if s.work.is_none() { s.ask = .Some(question(move items, s.home)) } }
+        .Uninstall { path } => { s.menu = .None; if s.work.is_none() { s.jobs.push(.Inspect { path, home: s.home.clone() }) } }
+        .ToggleData => {
+            let .Some(q) = s.ask.take() else { return }
+            if q.data is .Some(on) { q.data = .Some(!on) }
+            s.ask = .Some(move q)
+        }
+        .AskSelected { dev } => {
+            let chosen: Vec<Item> = []
+            for g in s.groups(dev) { for i in g.items { if i.selected { chosen.push(i.clone()) } } }
+            if s.work.is_none() && !chosen.is_empty() { s.ask = .Some(question(move chosen, s.home)) }
+        }
+        .Accept => s.accept()
+        .Cancel => { s.ask = .None; s.menu = .None }
+        .PickDisk { index } => {
+            if index >= s.disks.len() { return }
+            s.current = index
+            let mount = s.mount()
+            s.explore.path = if under(s.home, mount) { s.home.clone() } else { mount }
+            if !s.disks[index].measured { s.scan() }
+        }
+        .Start => {
+            s.welcome = false
+            s.granting = .None
+            // Si no se puede guardar, solo se vuelve a ver la próxima vez.
+            if s.real { try { std.sys.Fs.make_dir_all(std.path.parent(greeted(s.home)) ?? "/")?; std.sys.Fs.write(greeted(s.home), [])? } catch { std.sys.IoError { .. } => () } }
+            s.refresh_disks()
+            s.scan()
+        }
+        .Scan => {
+            s.refresh_disks()
+            s.scan()
+        }
+        .GiveAccess => { s.granting = .Some(.Disk); s.jobs.push(.OpenUrl { url: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" }) }
+        .GiveAppAccess => { s.granting = .Some(.Apps); s.jobs.push(.OpenUrl { url: "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles" }) }
+        .Quit { pid } => { s.menu = .None; s.jobs.push(.Quit { pid }) }
+        .Stop => s.jobs.push(.StopCleaning)
+        .CloseNotice => { s.notice = .None }
+        .Expire { id } => { let same = if s.notice is .Some(n) { n.id == id } else { false }; if same { s.notice = .None } }
+        .Idle { days } => { s.idle_days = days; suggest(mut s.findings.dev, days) }
+        .ToggleItem { dev, group, item } => {
+            if dev { flip(mut s.findings.dev, group, item) } else { flip(mut s.findings.junk, group, item) }
+        }
+        .ToggleGroup { dev, group } => { if dev { flip_group(mut s.findings.dev, group) } else { flip_group(mut s.findings.junk, group) } }
+        .Fold { title } => {
+            let count = s.open_groups.len()
+            s.open_groups.retain { t => t != title }
+            if s.open_groups.len() == count { s.open_groups.push(title) }
+        }
+        .PickFilter { filter } => { s.filter = filter }
+        .PickSort { sort } => { s.sort = sort; sort_apps(mut s.apps, sort) }
+        .Wake => return
+        .Watch => return
+        .Tick => return
+        .Measure => { s.measure(); return }
+        .Resized { w, h, focused } => { s.w = w; s.h = h; s.focused = focused; s.menu = .None }
+        .MapMove { x, y } => { s.map.x = x; s.map.y = y; s.map.hovered = tile_at(s.map.tiles, x, y); return }
+        .MapLeave => { s.map.hovered = .None; return }
+        .MapClick { x, y } => {
+            let .Some(i) = tile_at(s.map.tiles, x, y) else { return }
+            let .Some(path) = s.map.tiles[i].path.clone() else { return }
+            let folder = if s.map.tiles[i].is_dir { path } else { (std.path.parent(path) ?? "/").clone() }
+            s.visit(folder)
+        }
+        .MapMenu { x, y, at_x, at_y } => {
+            let .Some(i) = tile_at(s.map.tiles, x, y) else { return }
+            let .Some(path) = s.map.tiles[i].path.clone() else { return }
+            let (label, bytes, is_dir) = (s.map.tiles[i].label.clone(), s.map.tiles[i].bytes, s.map.tiles[i].is_dir)
+            s.menu = .Some(s.file_menu(path, label, bytes, is_dir, at_x, at_y))
+            return
+        }
+        .RowHover { index } => { s.explore.hovered = index; return }
+        .RowMenu { index, x, y } => {
+            let row: Option<(str, u64, bool)> = .None
+            if s.explore.rows is .Some(rows) { if index < rows.len() { row = .Some((rows[index].name.clone(), rows[index].bytes, rows[index].is_dir)) } }
+            let .Some((name, bytes, is_dir)) = move row else { return }
+            s.menu = .Some(s.file_menu(std.path.join(s.explore.path, name), name, bytes, is_dir, x, y))
+            return
+        }
+        .ItemMenu { dev, group, item, x, y } => {
+            let groups = s.groups(dev)
+            if group >= groups.len || item >= groups[group].items.len() || groups[group].items[item].paths.is_empty() { return }
+            let path = groups[group].items[item].paths[0].clone()
+            let m = Menu { x, y, title: groups[group].items[item].title.clone() }
+            let folder = if groups[group].items[item].paths.len() > 1 { (std.path.parent(path) ?? "/").clone() } else { path.clone() }
+            m.entries.push(MenuEntry { label: "Ver en el mapa", msg: .Some(.Open { path: folder }) })
+            m.entries.push(MenuEntry { label: "Mostrar en el Finder", msg: .Some(.Reveal { path: path.clone() }) })
+            m.entries.push(MenuEntry { label: "Copiar ruta", msg: .Some(.Copy { path }) })
+            s.menu = .Some(m)
+            return
+        }
+        .AppMenu { path, x, y } => {
+            let m = Menu { x, y }
+            for a in s.apps {
+                if a.path != path { continue }
+                m.title = a.name.clone()
+                if a.pid is .Some(pid) { m.entries.push(MenuEntry { label: "Salir de ${a.name}", msg: .Some(.Quit { pid }) }) }
+            }
+            m.entries.push(MenuEntry { label: "Mostrar en el Finder", msg: .Some(.Reveal { path }) })
+            s.menu = .Some(m)
+            return
+        }
+        .CloseMenu => { s.menu = .None; return }
+        .Swipe { dx, dy, time_ns } => {
+            // Sin fases del gesto: una pausa de 0.2 s separa un deslizamiento del siguiente.
+            if time_ns > s.swipe_at + 200000000 { s.swipe = 0.0 }
+            s.swipe_at = time_ns
+            if s.swipe.abs() >= 90.0 || dx.abs() <= dy.abs() { return }
+            s.swipe = s.swipe + dx
+            if s.swipe >= 90.0 { s.go_back() } else if s.swipe <= -90.0 { s.go_forward() } else { return }
+        }
+    }
+    s.place()
+}
+
+fn flip(mut groups: Vec<Group>, group: u64, item: u64) {
+    if group >= groups.len() || item >= groups[group].items.len() || groups[group].items[item].locked { return }
+    let on = groups[group].items[item].selected
+    groups[group].items[item].selected = !on
+}
+
+/// Con todo elegido lo quita; si no, elige todo lo que se puede.
+fn flip_group(mut groups: Vec<Group>, group: u64) {
+    if group >= groups.len() { return }
+    let all = true
+    for i in groups[group].items { if !i.locked && !i.selected { all = false } }
+    for i in mut groups[group].items { if !i.locked { i.selected = !all } }
+}
+
+pub fn sort_apps(mut apps: Vec<AppUse>, by: Sort) {
+    apps.sort_by { a, b =>
+        match by {
+            .Now => (b.cpu_now * 1000.0).to_u64().cmp((a.cpu_now * 1000.0).to_u64())
+            .Memory => b.memory.cmp(a.memory)
+            .Total => b.cpu_ns.cmp(a.cpu_ns)
+        }
+    }
+}
+
+fn State.measure(mut s: State) {
+    if s.measuring { return }
+    s.measuring = true
+    s.jobs.push(.Measure { previous: s.sample.take() })
+}
+
+/// Cada cuánto medir las apps. La primera vuelta solo deja la base para comparar.
+pub fn State.measure_ms(s: State) -> u64 {
+    let moving = false
+    for a in s.apps { if a.cpu_now > 0.0 { moving = true } }
+    if !moving { 600 } else if s.focused { 2000 } else { 5000 }
+}
+
+// ---- Recorrer carpetas
+
+/// Abre una carpeta y la guarda en el historial, como el Finder.
+fn State.visit(mut s: State, path: str) {
+    if s.screen == Screen.Explore && path != s.explore.path {
+        s.explore.back.push(s.explore.path.clone())
+        s.explore.forward.clear()
+    }
+    s.navigate(path)
+}
+
+fn State.go_back(mut s: State) needs { std.sys.Fs } {
+    // Lo que se borró ya no se puede abrir: se salta.
+    while !s.explore.back.is_empty() {
+        let path = s.explore.back.pop() ?? ""
+        if !exists(path) { continue }
+        s.explore.forward.push(s.explore.path.clone())
+        s.navigate(path)
+        return
+    }
+    s.go_up()
+}
+
+fn State.go_forward(mut s: State) needs { std.sys.Fs } {
+    while !s.explore.forward.is_empty() {
+        let path = s.explore.forward.pop() ?? ""
+        if !exists(path) { continue }
+        s.explore.back.push(s.explore.path.clone())
+        s.navigate(path)
+        return
+    }
+}
+
+fn State.go_up(mut s: State) {
+    if s.explore.path == s.mount() { return }
+    let parent = (std.path.parent(s.explore.path) ?? "/").clone()
+    s.visit(parent)
+}
+
+fn State.navigate(mut s: State, path: str) {
+    let (w, h) = s.map_size()
+    let whole = ui.Rect.new(0.0, 0.0, w, h)
+    let current = s.explore.path.clone()
+    let exploring = s.screen == Screen.Explore
+    // Al entrar, el cuadro crece hasta llenar el mapa.
+    let origin: Option<ui.Rect> = .None
+    if exploring && path != current && under(path, current) {
+        if tile_of(s.map.tiles, path) is .Some(i) { origin = .Some(s.map.tiles[i].rect) }
+    }
+    s.screen = .Explore
+    s.explore.path = path.clone()
+    s.explore.rows = .None
+    s.explore.small = .None
+    s.explore.hovered = .None
+    s.list(path)
+    s.place()
+    if origin is .Some(r) { s.map.start(r, whole) }
+    else if exploring && path != current && under(current, path) {
+        // Al salir, el mapa entero se encoge hasta el cuadro de donde se viene.
+        let rest = relative_to(current, path) ?? ""
+        let first = rest[0..rest.find("/") ?? rest.len()].clone()
+        let child = std.path.join(path, first)
+        if tile_of(s.map.tiles, child) is .Some(i) { let r = s.map.tiles[i].rect; s.map.start(whole, r) }
+    }
+}
+
+/// Pide la lista completa de una carpeta, con lo ya medido de su primer nivel.
+fn State.list(mut s: State, path: str) {
+    let measuring = s.disks[s.current].partial
+    let known: Option<Node> = if measuring { .Some(Node { is_dir: true, partial: true }) } else { .None }
+    if s.node(path) is .Some(n) {
+        let copy = bare(n)
+        for c in n.children { copy.children.push(bare(c)) }
+        known = .Some(move copy)
+    }
+    s.jobs.push(.List { path: path.clone(), known, measuring })
+}
+
+/// Un nodo sin lo que tiene dentro.
+fn bare(n: Node) -> Node {
+    Node { name: n.name.clone(), bytes: n.bytes, files: n.files, newest: n.newest, is_dir: n.is_dir, artifact: n.artifact, partial: n.partial }
+}
+
+// ---- Lo que llega de otros hilos
+
+pub fn State.receive(mut s: State, move event: Event) needs { std.sys.Fs, std.sys.Clock, Mac } {
+    match move event {
+        .Scanned { mount, tree, findings, denied, at } => s.scanned(mount, move tree, move findings, denied, at)
+        .Partial { mount, tree, findings } => s.partial(mount, move tree, move findings)
+        .Listed { path, rows, small } => {
+            if path != s.explore.path { return }
+            let redo = small.is_some()
+            s.explore.rows = .Some(rows)
+            s.explore.small = small
+            if redo && s.screen == Screen.Explore { s.place() }
+        }
+        .Cleaning { done, title } => {
+            if s.work is .Some(w) { let total = w.total; s.work = .Some(Work { done, total, title }) }
+        }
+        .Inspected { item, problem } => {
+            if problem is .Some(why) { s.tell(why.clone(), []) }
+            else if s.work.is_none() && s.ask.is_none() { s.ask = .Some(question([move item], s.home)) }
+        }
+        .Cleaned { outcomes, freed } => s.cleaned(move outcomes, freed)
+        .Measured { sample, apps, ram, swap } => {
+            s.sample = .Some(sample)
+            s.apps = apps
+            sort_apps(mut s.apps, s.sort)
+            s.ram = ram
+            s.swap = swap
+            s.measuring = false
+        }
+    }
+}
+
+fn State.scanned(mut s: State, mount: str, move tree: Node, move findings: Option<Findings>, denied: u64, at: Option<u64>) needs { std.sys.Fs, std.sys.Clock, Mac } {
+    let found: Option<u64> = .None
+    for i in 0..s.disks.len() { if s.disks[i].disk.mount == mount { found = .Some(i) } }
+    let .Some(i) = found else { return }
+    let fresh = move tree
+    for path in s.forgotten {
+        if !exists(path) && relative_to(path, mount) is .Some(rel) { let _ = fresh.remove(rel) }
+    }
+    let grew = s.disks[i].partial && i == s.current
+    s.disks[i].tree = move fresh
+    s.disks[i].measured = true
+    s.disks[i].partial = false
+    if findings.is_some() || at.is_some() { s.disks[i].searched = true }
+    if at is .Some(when) {
+        s.disks[i].scanning = false
+        s.disks[i].denied = denied
+        s.disks[i].scanned = when
+        // Se borró algo mientras se medía: lo recién guardado puede incluirlo todavía.
+        if s.work.is_some() || !s.forgotten.is_empty() { if s.disks[i].saved is .Some(file) { expire(file) } }
+    }
+    s.refresh_capacity()
+    if move findings is .Some(new) {
+        s.adopt(move new)
+        let gone = s.forgotten.clone()
+        s.forgotten.clear()
+        for path in gone { s.forget(path) }
+    }
+    if grew { s.regrow(true) }
+    else if s.screen == Screen.Explore { let path = s.explore.path.clone(); s.navigate(path) } else { s.place() }
+}
+
+fn State.adopt(mut s: State, move new: Findings) {
+    let next = move new
+    suggest(mut next.dev, s.idle_days)
+    suggest(mut next.junk, 0u32)
+    // Lo que la persona ya marcó o desmarcó se respeta.
+    keep_choices(s.findings.dev, mut next.dev)
+    keep_choices(s.findings.junk, mut next.junk)
+    s.findings = move next
+}
+
+/// Lo medido hasta ahora en un disco del que aún no se sabía nada.
+fn State.partial(mut s: State, mount: str, move tree: Node, move findings: Option<Findings>) needs { std.sys.Fs } {
+    let found: Option<u64> = .None
+    for i in 0..s.disks.len() { if s.disks[i].disk.mount == mount { found = .Some(i) } }
+    let .Some(i) = found else { return }
+    if !s.disks[i].scanning || s.disks[i].measured && !s.disks[i].partial { return }
+    let had_node = if s.node(s.explore.path) is .Some(n) { !n.partial } else { false }
+    s.disks[i].tree = move tree
+    s.disks[i].measured = true
+    s.disks[i].partial = true
+    if move findings is .Some(new) { s.adopt(move new); s.disks[i].searched = true }
+    // Lo borrado entretanto puede seguir en la copia. Se queda anotado: el análisis final también lo traerá.
+    let gone = s.forgotten.clone()
+    for path in gone { if !exists(path) { s.forget(path) } }
+    if i != s.current { return }
+    let complete = if s.node(s.explore.path) is .Some(n) { !n.partial } else { false }
+    s.regrow(complete && !had_node)
+}
+
+/// Actualiza lo que se ve sin mover a la persona de donde está. `list` vuelve a leer la carpeta abierta.
+fn State.regrow(mut s: State, list: bool) {
+    let path = s.explore.path.clone()
+    if s.screen == Screen.Explore && (list || s.explore.rows.is_none()) { s.list(path) }
+    let now: Map<str, Node> = Map.new()
+    if s.node(path) is .Some(n) { for c in n.children { let _ = now.put(c.name.clone(), bare(c)) } }
+    let still = s.explore.hovered.is_none()
+    if s.explore.rows.take() is .Some(old) {
+        let rows = move old
+        for r in mut rows { if now.get_cloned_str(r.name) is .Some(n) { r.bytes = n.bytes; r.files = n.files; r.partial = n.partial } }
+        // Con el ratón encima las filas no cambian de sitio: se haría clic en otra.
+        if still { rows.sort_by { a, b => if a.bytes == b.bytes { a.name.cmp(b.name) } else { b.bytes.cmp(a.bytes) } } }
+        s.explore.rows = .Some(rows)
+    }
+    s.grow()
+}
+
+fn keep_choices(before: [Group], mut after: Vec<Group>) {
+    let chosen: Map<str, bool> = Map.new()
+    for g in before { for i in g.items { let _ = chosen.put("${g.title}/${i.title}", i.selected) } }
+    for g in mut after {
+        for i in mut g.items {
+            if !i.locked { i.selected = chosen.get_cloned_str("${g.title}/${i.title}") ?? i.selected }
+        }
+    }
+}
+
+fn State.cleaned(mut s: State, move outcomes: Vec<Outcome>, freed: u64) needs { std.sys.Fs, Mac } {
+    s.work = .None
+    let errors: Vec<str> = []
+    let trashed: u64 = 0
+    let app = ""
+    let denied = false
+    for o in outcomes {
+        if o.error.is_some() && o.item.action is .App { .. } && !o.item.paths.is_empty() && exists(o.item.paths[0]) { denied = true }
+        for path in o.item.paths {
+            if exists(path) { continue }
+            s.forget(path)
+            s.forgotten.push(path.clone())
+        }
+        if o.error is .Some(reason) { errors.push("${o.item.title}: $reason") }
+        else if o.item.action is .Trash { trashed = trashed + o.item.bytes }
+        else if o.item.action is .App { .. } { trashed = trashed + o.item.bytes; app = o.item.title.clone() }
+    }
+    let text = if !errors.is_empty() && errors.len() == outcomes.len() { "Quedó sin terminar" }
+        else if !app.is_empty() { "«$app» está desinstalada. ${size(trashed)} en la Papelera" }
+        else if trashed == 0 { "Liberaste ${size(freed)}" }
+        else if freed < 50000000 { "${size(trashed)} en la Papelera. Vacíala para liberar ese espacio" }
+        else { "Liberaste ${size(freed)}. Otros ${size(trashed)} esperan en la Papelera" }
+    s.tell(text, move errors)
+    s.apps_denied = denied
+    s.refresh_capacity()
+    if s.screen == Screen.Explore {
+        let path = s.explore.path.clone()
+        while !exists(path) && path != "/" { path = (std.path.parent(path) ?? "/").clone() }
+        s.navigate(path)
+    } else { s.place() }
+}
+
+pub fn State.tell(mut s: State, text: str, move errors: Vec<str>) {
+    s.apps_denied = false
+    s.notices = s.notices + 1
+    s.notice = .Some(Notice { id: s.notices, text: text.clone(), errors })
+}
+
+/// Quita una ruta que ya no existe del árbol y de los hallazgos.
+fn State.forget(mut s: State, path: str) {
+    for i in 0..s.disks.len() {
+        if relative_to(path, s.disks[i].disk.mount) is .Some(rel) { let _ = s.disks[i].tree.remove(rel) }
+    }
+    forget_items(mut s.findings.dev, path)
+    forget_items(mut s.findings.junk, path)
+}
+
+fn forget_items(mut groups: Vec<Group>, path: str) {
+    for g in mut groups {
+        g.items.retain { item =>
+            let left = item.paths.is_empty()
+            for p in item.paths { if !under(p, path) { left = true } }
+            left
+        }
+    }
+    groups.retain { g => !g.items.is_empty() }
+}
+
+fn State.refresh_capacity(mut s: State) needs { Mac } {
+    if !s.real { return }
+    for i in 0..s.disks.len() {
+        if capacity(s.disks[i].disk.mount) is .Some(c) { s.disks[i].disk.total = c.total; s.disks[i].disk.free = c.free }
+    }
+}
+
+/// Suma los discos recién conectados y quita los que ya no están.
+fn State.refresh_disks(mut s: State) needs { std.sys.Fs, Mac } {
+    if !s.real { return }
+    let current = s.mount()
+    let connected = disks()
+    s.disks.retain { d =>
+        let there = false
+        for c in connected { if c.mount == d.disk.mount { there = true } }
+        there
+    }
+    for c in move connected {
+        let there = false
+        for d in s.disks { if d.disk.mount == c.mount { there = true } }
+        if !there { s.disks.push(DiskState { disk: c }) }
+    }
+    s.current = 0
+    for i in 0..s.disks.len() { if s.disks[i].disk.mount == current { s.current = i } }
+    if !under(s.explore.path, s.mount()) { s.explore.path = s.home.clone() }
+}
+
+// ---- Limpiar
+
+fn State.accept(mut s: State) needs { std.sys.Fs } {
+    if s.work.is_some() { return }
+    let .Some(q) = s.ask.take() else { return }
+    // Antes de borrar: aunque se cierre la app a medias, al abrirla se vuelve a medir.
+    for d in s.disks { if d.saved is .Some(file) { expire(file) } }
+    let items = q.items.clone()
+    if q.data == Option<bool>.Some(false) {
+        // Se queda con sus datos: solo sale la app, que va primero.
+        for i in mut items { i.paths.truncate(1); i.ids.truncate(1); i.bytes = if i.sizes.is_empty() { i.bytes } else { i.sizes[0] } }
+    }
+    s.notice = .None
+    s.work = .Some(Work { done: 0, total: items.len(), title: "" })
+    s.jobs.push(.Clean { items, home: s.home.clone() })
+}
+
+/// Una carpeta que no se ha terminado de medir. Si no aparece, lo dice la que la contiene.
+fn State.unfinished(s: State, path: str, is_dir: bool) -> bool {
+    if !is_dir || !s.disks[s.current].partial { return false }
+    if s.node(path) is .Some(n) { return n.partial }
+    if s.node(std.path.parent(path) ?? "/") is .Some(n) { n.partial } else { true }
+}
+
+fn State.file_menu(s: State, path: str, label: str, bytes: u64, is_dir: bool, x: f32, y: f32) -> Menu needs { std.sys.Fs, Mac } {
+    let m = Menu { x, y, title: "$label, ${size(bytes)}" }
+    if is_dir { m.entries.push(MenuEntry { label: "Abrir", msg: .Some(.Open { path: path.clone() }) }) }
+    m.entries.push(MenuEntry { label: "Mostrar en el Finder", msg: .Some(.Reveal { path: path.clone() }) })
+    m.entries.push(MenuEntry { label: "Copiar ruta", msg: .Some(.Copy { path: path.clone() }) })
+    if s.unfinished(path, is_dir) {
+        // Con el peso a medias la confirmación mentiría.
+        m.note = "Aún la estoy midiendo"
+        m.entries.push(MenuEntry { label: "Mover a la Papelera", msg: .None })
+        return m
+    }
+    if cleanable(path, s.home) {
+        let item = Item { title: label.clone(), paths: [path.clone()], bytes, selected: true }
+        if busy(std.path.parent(path) ?? "/") { item.warning = .Some("Hay un programa trabajando en ese proyecto.") }
+        m.entries.push(MenuEntry { label: "Limpiar, se vuelve a generar (${size(bytes)})", msg: .Some(.Ask { items: [move item] }) })
+    } else if s.node(path) is .Some(node) {
+        // Un repositorio entero casi nunca es lo que se quiere borrar: primero se ofrece lo que sobra dentro.
+        let inside: Vec<Artifact> = []
+        artifacts(node, path, mut inside)
+        let items: Vec<Item> = []
+        let total: u64 = 0
+        for a in inside {
+            if !cleanable(a.path, s.home) { continue }
+            total = total + a.bytes
+            items.push(Item { title: (relative_to(a.path, s.home) ?? a.path.clone()), paths: [a.path.clone()], bytes: a.bytes, selected: true })
+        }
+        if !items.is_empty() { m.entries.push(MenuEntry { label: "Limpiar lo regenerable de adentro (${size(total)})", msg: .Some(.Ask { items }) }) }
+    }
+    if removable_app(path, s.home) {
+        m.entries.push(MenuEntry { label: "Desinstalar ${stem(path)}", msg: .Some(.Uninstall { path: path.clone() }) })
+        return m
+    }
+    if protected(path, s.home) is .Some(reason) {
+        m.note = reason.clone()
+        m.entries.push(MenuEntry { label: "Mover a la Papelera", msg: .None })
+    } else {
+        let item = Item { title: label.clone(), paths: [path.clone()], bytes, action: .Trash, selected: true }
+        if busy(path) { item.warning = .Some("Hay un programa trabajando dentro.") }
+        m.entries.push(MenuEntry { label: "Mover a la Papelera", msg: .Some(.Ask { items: [move item] }) })
+    }
+    m
+}
+
+/// Algún programa trabaja dentro de esa carpeta.
+fn busy(folder: str) -> bool needs { Mac } {
+    for f in working_folders() { if under(f, folder) { return true } }
+    false
+}
+
+/// Cuántas líneas enseña la pregunta antes de resumir.
+const SHOWN: u64 = 6
+
+/// Título, consecuencias y la lista de lo que se va a borrar. Aquí se sella cada cosa: solo eso se podrá borrar.
+fn question(move items: Vec<Item>, home: str) -> Question needs { std.sys.Fs } {
+    let total: u64 = 0
+    let (deleted, simulators, docker, trashed, emptied): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    let projects = false
+    let cookies: Vec<str> = []
+    let warnings: Vec<str> = []
+    for i in mut items { seal(mut i) }
+    for i in items {
+        total = total + i.bytes
+        if i.warning is .Some(w) { let line = if items.len() == 1 { w.clone() } else { "${i.title}: $w" }; if warnings.len() < 3 { warnings.push(line) } }
+        match i.action {
+            .Delete => {
+                let cookie = false
+                for p in i.paths {
+                    if one_of(leaf(p), COOKIE_FILES) { cookie = true }
+                    let rel = relative_to(p, home) ?? ""
+                    if !rel.is_empty() && may_hold_projects(rel[0..rel.find("/") ?? rel.len()]) { projects = true }
+                }
+                if cookie { cookies.push(i.title.clone()) } else { deleted = deleted + 1 }
+            }
+            .Trash => { trashed = trashed + 1 }
+            .EmptyTrash => { emptied = emptied + 1 }
+            .Simulator { .. } => { simulators = simulators + 1 }
+            .Docker => { docker = docker + 1 }
+            .App { .. } => ()
+        }
+    }
+    let bytes = size(total)
+    let lines: Vec<str> = []
+    if items.len() == 1 && items[0].action is .App { .. } {
+        let i = items[0]
+        let rows: Vec<Row> = []
+        for k in 0..i.paths.len() { rows.push(Row { label: short(i.paths[k], home), bytes: i.sizes[k] }) }
+        lines.push("Todo va a la Papelera: puedes recuperarlo hasta que la vacíes.")
+        for w in move warnings { lines.push(move w) }
+        let data: Option<bool> = if i.paths.len() > 1 { .Some(true) } else { .None }
+        return Question { title: "¿Desinstalar «${i.title}»?", button: "Desinstalar", lines, items: move items, rows, data }
+    }
+    let rows = rows_of(items, home)
+    if items.len() == 1 && trashed == 1 {
+        let path = items[0].paths[0]
+        if exists(std.path.join(path, ".git")) { lines.push("Es un repositorio completo, con tu código y su historial.") }
+        let rel = relative_to(path, home) ?? ""
+        if under(rel, "Library/Application Support") || under(rel, "Library/Containers") { lines.push("Son datos de una app: sin ellos empezará de cero.") }
+        for w in move warnings { lines.push(move w) }
+        lines.push("Puedes recuperarlo desde la Papelera hasta que la vacíes.")
+        return Question { title: "¿Mover «${items[0].title}» a la Papelera?", button: "Mover a la Papelera", lines, items: move items, rows }
+    }
+    if deleted > 0 {
+        lines.push(if deleted == 1 { "Se borra para siempre, pero se vuelve a generar cuando haga falta." } else { "$deleted elementos se borran para siempre, pero se vuelven a generar cuando hagan falta." })
+        if projects { lines.push("Tu código no se toca. Al retomar un proyecto tendrás que instalar o compilar.") }
+    }
+    if !cookies.is_empty() { lines.push("Se cerrará tu sesión en todas las páginas de ${std.text.join(cookies, ", ")}.") }
+    if simulators > 0 { lines.push("Los simuladores marcados quedan como nuevos, sin tus apps ni sus datos.") }
+    if docker > 0 { lines.push("Docker borra las imágenes que ningún contenedor usa. Tus volúmenes se quedan.") }
+    if trashed > 0 { lines.push("Los instaladores van a la Papelera.") }
+    if emptied > 0 { lines.push("Se vacía la Papelera. Eso no se puede deshacer.") }
+    for w in move warnings { lines.push(move w) }
+    Question { title: "¿Limpiar $bytes?", button: "Limpiar $bytes", lines, items: move items, rows }
+}
+
+/// La ruta como se lee en la terminal: «~/DEV/tienda».
+fn short(path: str, home: str) -> str { if relative_to(path, home) is .Some(rel) { "~/$rel" } else { path.clone() } }
+
+/// Lo más pesado primero, y el resto en una sola línea con su cuenta.
+fn rows_of(items: [Item], home: str) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for i in items { rows.push(Row { label: if i.paths.len() == 1 { short(i.paths[0], home) } else { i.title.clone() }, bytes: i.bytes }) }
+    rows.sort_by { a, b => b.bytes.cmp(a.bytes) }
+    if rows.len() <= SHOWN { return rows }
+    let rest: u64 = 0
+    for i in SHOWN - 1..rows.len() { rest = rest + rows[i].bytes }
+    let hidden = rows.len() - SHOWN + 1
+    rows.truncate(SHOWN - 1)
+    rows.push(Row { label: "y $hidden más", bytes: rest })
+    rows
+}

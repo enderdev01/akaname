@@ -1,0 +1,270 @@
+namespace limpia_blood
+
+// El mapa de cuadros: cada carpeta ocupa un área igual a su peso, con las suyas dentro.
+
+const LEVELS: u64 = 3
+const HEADER: f32 = 19.0
+/// Un cuadro más pequeño no se distingue ni se puede apuntar con el ratón.
+const MIN_AREA: f64 = 60.0
+
+/// Algo que ocupa un cuadro. `inside` apunta a las carpetas del árbol por su ruta.
+pub struct Block {
+    label: str,
+    /// Sin ruta no se puede abrir ni borrar: es un grupo o un resto.
+    path: Option<str> = .None,
+    bytes: u64,
+    hue: Option<u8> = .None,
+    is_dir: bool = false,
+    regenerable: bool = false,
+    inside: Vec<Block> = [],
+}
+
+pub struct Tile {
+    rect: ui.Rect,
+    /// Dónde estaba antes de las últimas medidas.
+    from: ui.Rect,
+    label: str,
+    path: Option<str>,
+    bytes: u64,
+    is_dir: bool,
+    regenerable: bool,
+    hue: Option<u8>,
+    depth: u64,
+    open: bool,
+}
+
+/// `levels` es cuántos niveles más se pueden llegar a dibujar: lo de más adentro no se copia.
+pub fn block_of(node: Node, path: str, label: str, hue: Option<u8>, regenerable: bool, levels: u64) -> Block {
+    let mine = regenerable || node.artifact.is_some()
+    let b = Block { label: label.clone(), path: .Some(path.clone()), bytes: node.bytes, hue, is_dir: node.is_dir, regenerable: mine }
+    if levels > 1 && !node.children.is_empty() {
+        let known: u64 = 0
+        for c in node.children {
+            known = known + c.bytes
+            b.inside.push(block_of(c, std.path.join(path, c.name), c.name, hue, mine, levels - 1))
+        }
+        if node.bytes > known { b.inside.push(Block { label: "Archivos pequeños", bytes: node.bytes - known, hue, regenerable: mine }) }
+    }
+    b
+}
+
+pub fn layout(move blocks: Vec<Block>, area: ui.Rect) -> Vec<Tile> {
+    let tiles: Vec<Tile> = []
+    place(move blocks, area, 0, mut tiles)
+    tiles
+}
+
+fn place(move given: Vec<Block>, area: ui.Rect, depth: u64, mut tiles: Vec<Tile>) {
+    let blocks = move given
+    blocks.sort_by { a, b => b.bytes.cmp(a.bytes) }
+    let total: u64 = 0
+    for b in blocks { total = total + b.bytes }
+    if total == 0 || area.w < 4.0 || area.h < 4.0 { return }
+    // Lo que no alcanza a verse se junta en un solo cuadro al final.
+    let space = area.w.to_f64() * area.h.to_f64()
+    let count: u64 = 0
+    while count < blocks.len() && blocks[count].bytes.to_f64() / total.to_f64() * space >= MIN_AREA { count = count + 1 }
+    let hidden = blocks.len() - count
+    if hidden > 1 {
+        let rest = Block { label: "$hidden más", bytes: 0, hue: if depth > 0 { blocks[count].hue } else { .None } }
+        for i in count..blocks.len() { rest.bytes = rest.bytes + blocks[i].bytes }
+        blocks.truncate(count)
+        blocks.push(move rest)
+    }
+    let weights: Vec<f64> = []
+    for b in blocks { weights.push(b.bytes.to_f64()) }
+    let rects = squarify(weights, area)
+    let i: u64 = 0
+    for b in move blocks {
+        let rect = rects[i].inset(1.0)
+        i = i + 1
+        let open = depth + 1 < LEVELS && !b.inside.is_empty() && rect.w > 84.0 && rect.h > 58.0
+        let Block { label, path, bytes, hue, is_dir, regenerable, inside } = move b
+        tiles.push(Tile { rect, from: rect, label, path, bytes, is_dir, regenerable, hue, depth, open })
+        if open { place(move inside, ui.Rect.new(rect.x + 3.0, rect.y + HEADER, rect.w - 6.0, rect.h - HEADER - 3.0), depth + 1, mut tiles) }
+    }
+}
+
+/// Reparte el área en filas cuyos cuadros se acercan lo más posible a un cuadrado (Bruls, Huizing y van Wijk).
+fn squarify(weights: [f64], area: ui.Rect) -> Vec<ui.Rect> {
+    let total: f64 = 0.0
+    for w in weights { total = total + w }
+    let scale = area.w.to_f64() * area.h.to_f64() / total
+    let rects: Vec<ui.Rect> = []
+    let free = area
+    let start: u64 = 0
+    while start < weights.len {
+        let side = std.num.min(free.w, free.h).to_f64()
+        let sum = weights[start] * scale
+        let end = start + 1
+        while end < weights.len {
+            let more = sum + weights[end] * scale
+            if worst(side, more, weights[start] * scale, weights[end] * scale) > worst(side, sum, weights[start] * scale, weights[end - 1] * scale) { break }
+            sum = more
+            end = end + 1
+        }
+        let thick = sum / side
+        let across = free.w >= free.h
+        let (x, y) = (free.x, free.y)
+        for i in start..end {
+            let length = (weights[i] * scale / thick).to_f32()
+            if across { rects.push(ui.Rect.new(x, y, thick.to_f32(), length)); y = y + length }
+            else { rects.push(ui.Rect.new(x, y, length, thick.to_f32())); x = x + length }
+        }
+        let t = thick.to_f32()
+        free = if across { ui.Rect.new(free.x + t, free.y, std.num.max(free.w - t, 0.0), free.h) } else { ui.Rect.new(free.x, free.y + t, free.w, std.num.max(free.h - t, 0.0)) }
+        start = end
+    }
+    rects
+}
+
+/// La peor proporción de una fila.
+fn worst(side: f64, sum: f64, max: f64, min: f64) -> f64 {
+    std.num.max(side * side * max / (sum * sum), sum * sum / (side * side * min))
+}
+
+/// De dónde sale cada cuadro. Los hermanos se deslizan juntos solo si ninguno se aleja de su sitio:
+/// si cambian de orden se cruzarían, así que aparecen ya colocados dentro del que los contiene.
+fn glide(mut tiles: Vec<Tile>, before: Map<str, ui.Rect>) {
+    // El que contiene a cada uno: el último abierto de un nivel menos. Los de fuera comparten el lugar extra.
+    let outer = tiles.len()
+    let holder: Vec<u64> = []
+    let calm: Vec<bool> = Vec.filled(outer + 1, true)
+    let open: [u64; 8] = [outer; 8]
+    for i in 0..tiles.len() {
+        let depth = tiles[i].depth
+        let up = if depth == 0 { outer } else { open[depth - 1] }
+        open[depth] = i
+        holder.push(up)
+        if before.get_cloned_str(tiles[i].path ?? tiles[i].label) is .Some(old) { if !near(old, tiles[i].rect) { calm[up] = false } }
+    }
+    for i in 0..tiles.len() {
+        let up = holder[i]
+        // Si el de fuera no se desliza desde donde estaba, lo de dentro va pegado a él.
+        if up != outer && !calm[holder[up]] { calm[up] = false }
+        let old = before.get_cloned_str(tiles[i].path ?? tiles[i].label)
+        let from = if calm[up] && old is .Some(r) { r } else if up == outer { tiles[i].rect } else { between(tiles[i].rect, tiles[up].rect, tiles[up].from, 0.0) }
+        tiles[i].from = from
+    }
+}
+
+/// Comparten la mayor parte de su área.
+fn near(a: ui.Rect, b: ui.Rect) -> bool {
+    let w = std.num.min(a.right(), b.right()) - std.num.max(a.x, b.x)
+    let h = std.num.min(a.bottom(), b.bottom()) - std.num.max(a.y, b.y)
+    w > 0.0 && h > 0.0 && w * h >= std.num.min(a.w * a.h, b.w * b.h) * 0.6
+}
+
+/// El cuadro más profundo bajo un punto: los de dentro van después.
+pub fn tile_at(tiles: [Tile], x: f32, y: f32) -> Option<u64> {
+    let i = tiles.len
+    while i > 0 {
+        i = i - 1
+        if tiles[i].rect.contains(x, y) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn tile_of(tiles: [Tile], path: str) -> Option<u64> {
+    for i in 0..tiles.len { if tiles[i].path is .Some(p) && p == path { return .Some(i) } }
+    .None
+}
+
+pub fn has_regenerable(tiles: [Tile]) -> bool {
+    for t in tiles { if t.regenerable && !t.open { return true } }
+    false
+}
+
+/// Nombre de una carpeta en el mapa de inicio.
+pub fn place_name(path: str, home: str) -> str {
+    if (std.path.parent(path) ?? "") == home {
+        let known = match leaf(path) {
+            "Library" => "Datos de apps (Library)",
+            "Downloads" => "Descargas",
+            "Documents" => "Documentos",
+            "Desktop" => "Escritorio",
+            "Movies" => "Películas",
+            "Music" => "Música",
+            "Pictures" => "Imágenes",
+            _ => "",
+        }
+        if !known.is_empty() { return known.clone() }
+    }
+    match path {
+        "/Applications" => "Aplicaciones",
+        "/opt" => "Homebrew (/opt)",
+        "/" => "Disco",
+        _ => leaf(path),
+    }
+}
+
+fn add_to(mut group: Block, move b: Block) {
+    group.bytes = group.bytes + b.bytes
+    group.inside.push(move b)
+}
+
+/// Primer nivel del inicio: tus carpetas y las apps con color; lo de macOS, en gris.
+pub fn home_blocks(tree: Node, mount: str, home: str, missing: u64) -> Vec<Block> {
+    let .Some(rel) = relative_to(home, mount) else { return folder_blocks(tree, mount) }
+    let .Some(mine) = tree.find(rel) else { return folder_blocks(tree, mount) }
+    let blocks: Vec<Block> = []
+    let hidden = Block { label: "Carpetas ocultas", bytes: 0 }
+    let system = Block { label: "macOS", bytes: 0 }
+    for c in mine.children {
+        let path = std.path.join(home, c.name)
+        if c.name.starts_with(".") { add_to(mut hidden, block_of(c, path, c.name, .None, false, LEVELS - 1)) }
+        else { blocks.push(block_of(c, path, place_name(path, home), .None, false, LEVELS)) }
+    }
+    for c in tree.children {
+        let path = std.path.join(mount, c.name)
+        if home == mount || under(home, path) { continue }
+        if mount != "/" || one_of(path, ["/Applications", "/opt"]) { blocks.push(block_of(c, path, place_name(path, home), .None, false, LEVELS)) }
+        else { add_to(mut system, block_of(c, path, c.name, .None, false, LEVELS - 1)) }
+    }
+    blocks.push(move hidden)
+    blocks.sort_by { a, b => b.bytes.cmp(a.bytes) }
+    for i in 0..std.num.min(blocks.len(), 8) { paint_block(mut blocks[i], i.to_u8()) }
+    blocks.push(move system)
+    blocks.push(Block { label: "Sin acceso y memoria virtual", bytes: missing })
+    blocks.retain { b => b.bytes > 0 }
+    blocks
+}
+
+fn paint_block(mut b: Block, hue: u8) {
+    b.hue = .Some(hue)
+    for c in mut b.inside { paint_block(mut c, hue) }
+}
+
+/// Quien ya tenía color lo conserva mientras siga entre las ocho más pesadas; las que entran toman uno libre.
+pub fn keep_tints(mut blocks: Vec<Block>, mut tints: Vec<Tint>) {
+    let kept: Vec<Tint> = []
+    let used: [bool; 8] = [false; 8]
+    for b in blocks {
+        if b.hue.is_none() { continue }
+        for t in tints { if t.key == (b.path ?? b.label) { used[t.hue.to_u64()] = true; kept.push(t.clone()) } }
+    }
+    for b in mut blocks {
+        if b.hue.is_none() { continue }
+        let key = b.path ?? b.label
+        let hue: Option<u8> = .None
+        for t in kept { if t.key == key { hue = .Some(t.hue) } }
+        if hue.is_none() {
+            for i in 0..8u64 { if hue.is_none() && !used[i] { hue = .Some(i.to_u8()); used[i] = true } }
+            kept.push(Tint { key: key.clone(), hue: hue ?? 0u8 })
+        }
+        paint_block(mut b, hue ?? 0u8)
+    }
+    tints = move kept
+}
+
+pub fn folder_blocks(node: Node, path: str) -> Vec<Block> {
+    let blocks: Vec<Block> = []
+    let known: u64 = 0
+    for i in 0..node.children.len() {
+        let hue: Option<u8> = if i < 8 { .Some(i.to_u8()) } else { .None }
+        known = known + node.children[i].bytes
+        blocks.push(block_of(node.children[i], std.path.join(path, node.children[i].name), node.children[i].name, hue, false, LEVELS))
+    }
+    if node.bytes > known { blocks.push(Block { label: "Archivos pequeños", bytes: node.bytes - known }) }
+    blocks
+}

@@ -1,0 +1,65 @@
+namespace limpia_blood
+
+// Qué es una app instalada y qué deja fuera de ella. Aquí no se borra nada.
+
+/// Una app que se puede quitar entera: está en una carpeta de apps y no es un enlace a una de macOS.
+pub fn removable_app(path: str, home: str) -> bool needs { Mac } {
+    let dir = std.path.parent(path) ?? ""
+    path.ends_with(".app") && (dir == "/Applications" || dir == "$home/Applications") && is_canonical(path)
+}
+
+/// El identificador que la app declara, si es uno normal.
+pub fn bundle_id(app: str) -> Option<str> needs { std.sys.Process } {
+    let id = (run("/usr/bin/plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", "$app/Contents/Info.plist"]) ?? "").trim().clone()
+    if is_id(id) { .Some(id) } else { .None }
+}
+
+/// Con él se arman rutas: nada que pueda subir de carpeta ni nombrar una entera.
+pub fn is_id(id: str) -> bool {
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let fine = b >= 48u8 && b <= 57u8 || b >= 65u8 && b <= 90u8 || b >= 97u8 && b <= 122u8 || b == 45u8 || b == 46u8 || b == 95u8
+        if !fine { return false }
+    }
+    id.contains(".") && !id.starts_with(".") && !id.ends_with(".") && !id.contains("..")
+}
+
+/// Carpetas de «Application Support» con nombre de fabricante o de macOS: las comparten varias apps.
+const SHARED: [str; 12] = ["Adobe", "Google", "Microsoft", "JetBrains", "Mozilla", "Apple", "Steam", "Unity", "Autodesk", "Blizzard", "Epic", "Caches"]
+
+/// Dónde guarda sus datos una app, solo por su identificador exacto o su nombre exacto. Las de Apple no se tocan.
+pub fn leftovers(id: str, name: str, home: str) -> Vec<str> {
+    let found: Vec<str> = []
+    if !is_id(id) || from_apple(id) || id.starts_with(APP_ID) { return found }
+    let library = "$home/Library"
+    for dir in ["Application Support", "Caches", "Containers", "Application Scripts", "HTTPStorages", "WebKit", "Logs"] { found.push("$library/$dir/$id") }
+    found.push("$library/Preferences/$id.plist")
+    found.push("$library/Saved Application State/$id.savedState")
+    found.push("$library/LaunchAgents/$id.plist")
+    if name.len() >= 3 && !name.contains("/") && !name.starts_with(".") && !from_apple(name) && !one_of(name, SHARED) && !one_of(name, SYSTEM_SUPPORT) { found.push("$library/Application Support/$name") }
+    found
+}
+
+/// Prepara la pregunta para desinstalar: la app, sus datos y cuánto ocupa cada cosa. O por qué no se puede.
+pub fn inspect(path: str, home: str) -> (Item, Option<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit } {
+    let name = stem(path)
+    let id = bundle_id(path) ?? ""
+    let item = Item { title: name.clone(), action: .App(id.clone()), selected: true }
+    if !removable_app(path, home) { return (move item, .Some("«$name» es parte de macOS")) }
+    if id.starts_with(APP_ID) { return (move item, .Some("$NAME no puede desinstalarse a sí mismo")) }
+    for r in running_apps() { if under(r.bundle, path) { return (move item, .Some("«$name» está abierta. Ciérrala y vuelve a intentarlo")) } }
+    let all: Vec<str> = [path.clone()]
+    for p in leftovers(id, name, home) { if exists(p) && is_canonical(p) { all.push(p.clone()) } }
+    for p in move all {
+        let bytes = if is_file(p) { file_size(p) } else { detail(p).bytes }
+        item.bytes = item.bytes + bytes
+        item.sizes.push(bytes)
+        item.paths.push(move p)
+    }
+    if !id.is_empty() {
+        for dir in ["/Library/LaunchDaemons", "/Library/PrivilegedHelperTools"] {
+            for n in list_names(dir) { if n.starts_with(id) { item.warning = .Some("Instaló un ayudante en macOS que seguirá ahí. Si la app trae su propio desinstalador, úsalo.") } }
+        }
+    }
+    (move item, .None)
+}

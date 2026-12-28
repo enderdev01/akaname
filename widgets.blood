@@ -1,0 +1,288 @@
+namespace limpia_blood
+
+// Controles con las proporciones de la versión en Rust.
+
+const LEFT: ui.TextAlign = ui.TextAlign.Left
+const CENTER: ui.TextAlign = ui.TextAlign.Center
+const RIGHT: ui.TextAlign = ui.TextAlign.Right
+
+pub fn fixed(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
+
+pub fn over(base: ui.Color, top: ui.Color, alpha: f32) -> ui.Color { ui.Color.over_srgb(base, top, alpha) }
+
+pub fn font(size: f32, face: u8) -> ui.Font { ui.Font { size_pt: size, face, explicit_face: true, tabular_digits: true } }
+
+/// Recorta con «…» lo que no cabe. Mide letra por letra: así cada ancho se reutiliza en todos los textos.
+pub fn fitted(mut v: ui.View<Msg>, text: str, f: ui.Font, width: f32) -> str {
+    if v.measure_text(text, f) <= width { return text.clone() }
+    let room = width - v.measure_text("…", f)
+    let used: f32 = 0.0
+    let end: u64 = 0
+    for c in std.text.chars(text) {
+        let letter = ""
+        letter.push_char(c)
+        used = used + v.measure_text(letter, f)
+        if used > room { break }
+        end = end + letter.len()
+    }
+    if end == 0 { "" } else { "${text[0..end].trim()}…" }
+}
+
+/// Una línea en (`x`, `y`) del contenedor abierto; Blood la ignora si ya tiene hijos. A la derecha, `x` es el borde derecho.
+pub fn write(mut v: ui.View<Msg>, text: str, x: f32, y: f32, width: f32, size: f32, face: u8, color: ui.Color, align: ui.TextAlign) {
+    if width <= 4.0 { return }
+    let f = font(size, face)
+    let shown = fitted(mut v, text, f, width)
+    let left = match align { ui.TextAlign.Left => x, ui.TextAlign.Right => x - width, ui.TextAlign.Center => x - width / 2.0 }
+    let _ = v.paint_text(shown, ui.PaintText { at: ui.Rect.new(left, y, width, size * 1.3), color, font: ui.Font { align, ..f } })
+}
+
+/// Nombre para VoiceOver de un control pintado: Blood solo lo toma de un texto que esté dentro. Va al final.
+pub fn spoken(mut v: ui.View<Msg>, label: str) {
+    let style = v.style(ui.Style { font: font(11.0, ui.FACE_REGULAR), color: .Some(ui.Color.clear()) })
+    v.text_box("nombre hablado", label, .Fixed { pt: 0.01 }, .Fixed { pt: 12.0 }, style)
+}
+
+pub fn icon(mut v: ui.View<Msg>, key: str, symbol: str, size: f32, color: ui.Color) {
+    v.system_symbol(key, symbol, size + 2.0, size * 0.86, 1u8, ui.IconTint.Color { color })
+    v.decorative()
+}
+
+/// Estilo de una fila que se puede pulsar.
+/// `on` es el fondo donde está: Blood mezcla en luz lineal y una transparencia aclararía de más.
+pub fn row_style(mut v: ui.View<Msg>, s: State, on: ui.Color, selected: bool, radius: f32) -> ui.StyleId {
+    let l = s.look
+    let base = if selected { l.selected } else { on }
+    v.style(ui.Style {
+        radius,
+        bg: .Some(base),
+        hover_bg: .Some(if selected { base } else { over(base, l.text, 0.05) }),
+        pressed_bg: .Some(over(base, l.text, if selected { 0.06 } else { 0.09 })),
+    })
+}
+
+/// `clip` recorta las filas de dentro a las esquinas; sin filas no hace falta y deja sin nombre a VoiceOver.
+pub fn card_style(mut v: ui.View<Msg>, s: State, clickable: bool, clip: bool) -> ui.StyleId {
+    let l = s.look
+    v.style(ui.Style {
+        radius: 12.0, border_w: 1.0, border: .Some(l.hairline), bg: .Some(l.card), clip_children: clip,
+        hover_bg: if clickable { .Some(over(l.card, l.text, 0.04)) } else { .None },
+        pressed_bg: if clickable { .Some(over(l.card, l.text, 0.08)) } else { .None },
+    })
+}
+
+/// Botón de 32 puntos. `main` es la única acción principal de una pantalla.
+pub fn button(mut v: ui.View<Msg>, s: State, key: str, label: str, main: bool, enabled: bool, move msg: Msg) {
+    let l = s.look
+    let (fill, ink) = if main { (l.action, l.on_action) } else { (l.card, l.text) }
+    let w = v.measure_text(label, font(13.0, ui.FACE_MEDIUM)) + 30.0
+    let style = v.style(ui.Style {
+        radius: 9.0, bg: .Some(fill),
+        hover_bg: if enabled { .Some(over(fill, ink, if main { 0.1 } else { 0.06 })) } else { .None },
+        pressed_bg: if enabled { .Some(over(fill, ink, if main { 0.2 } else { 0.11 })) } else { .None },
+        border_w: if main { 0.0 } else { 1.0 }, border: .Some(over(l.hairline, l.text, 0.08)),
+        opacity: if enabled { 1.0 } else { 0.4 }, group_opacity: !enabled,
+    })
+    v.stack(key, ui.Box { style, ..fixed(w, 32.0) }) { mut v =>
+        if enabled { v.on_click(move msg) } else { v.describe(ui.DISABLED, "") }
+        write(mut v, label, w / 2.0, 7.5, w - 8.0, 13.0, ui.FACE_MEDIUM, ink, CENTER)
+        spoken(mut v, label)
+    }
+}
+
+pub fn icon_button(mut v: ui.View<Msg>, s: State, key: str, symbol: str, label: str, enabled: bool, move msg: Msg) {
+    let style = if enabled { row_style(mut v, s, s.look.surface, false, 7.0) } else { v.style(ui.Style { opacity: 0.35, group_opacity: true }) }
+    v.row(key, ui.Box { style, align: .Center, justify: .Center, ..fixed(28.0, 28.0) }) { mut v =>
+        if enabled { v.on_click(move msg) } else { v.describe(ui.DISABLED, "") }
+        icon(mut v, "i", symbol, 13.0, s.look.text)
+        spoken(mut v, label)
+    }
+}
+
+pub struct Segment { label: str, selected: bool, msg: Msg }
+
+pub fn segments(mut v: ui.View<Msg>, s: State, key: str, move options: Vec<Segment>) {
+    let l = s.look
+    let track = v.style(ui.Style { radius: 9.0, border_w: 1.0, border: .Some(l.hairline), bg: .Some(l.card), pad: ui.Insets.all(3.0) })
+    v.row(key, ui.Box { style: track, w: .Hug, h: .Fixed { pt: 32.0 } }) { mut v =>
+        for o in options {
+            let w = v.measure_text(o.label, font(12.5, ui.FACE_MEDIUM)) + 24.0
+            let style = row_style(mut v, s, l.card, o.selected, 6.0)
+            v.stack(o.label, ui.Box { style, ..fixed(w, 26.0) }) { mut v =>
+                v.on_click(o.msg.clone())
+                v.describe_radio(o.selected)
+                write(mut v, o.label, w / 2.0, 5.0, w, 12.5, ui.FACE_MEDIUM, if o.selected { l.text } else { l.muted }, CENTER)
+                spoken(mut v, o.label)
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Check { Off, On, Some }
+
+pub fn checkbox(mut v: ui.View<Msg>, s: State, key: str, label: str, state: Check, enabled: bool, move msg: Msg) {
+    let l = s.look
+    let on = state != Check.Off
+    let hit = v.style(ui.Style { radius: 6.0, opacity: if enabled { 1.0 } else { 0.35 }, group_opacity: !enabled })
+    v.row(key, ui.Box { style: hit, align: .Center, justify: .Center, ..fixed(28.0, 28.0) }) { mut v =>
+        if enabled { v.on_click(move msg) } else { v.describe(ui.DISABLED, "") }
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(6.0, 6.0, 16.0, 16.0), radius: 4.0, fill: if on { l.action } else { ui.Color.clear() },
+            border_w: if on { 0.0 } else { 1.5 }, border_color: l.outline,
+        })
+        if state == Check.Some { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(10.0, 13.0, 8.0, 2.0), radius: 1.0, fill: l.on_action }) }
+        if state == Check.On { icon(mut v, "si", "checkmark", 11.0, l.on_action) }
+        spoken(mut v, label)
+    }
+    if on { v.describe(ui.CHECKED, "") }
+}
+
+/// Barra de avance: `share` va de 0 a 1. Una tira RGB encendida hasta donde va; `turn` hace correr los colores.
+pub fn meter(mut v: ui.View<Msg>, s: State, key: str, w: f32, h: f32, share: f32, turn: f32) {
+    v.stack(key, fixed(w, h)) { mut v =>
+        v.describe_range(share * 100.0, 0.0, 100.0)
+        let shown = v.spring("avance", share, motion.GLIDE)
+        let flow = v.spring("color", turn, motion.GLIDE)
+        let line = ui.Rect.new(3.0, h / 2.0 - 1.5, w - 6.0, 3.0)
+        led(mut v, s, line, shown, flow, true)
+        let x = line.x + line.w * shown
+        let tip = light(shown * 0.9 - flow)
+        for (r, alpha) in [(10.0f32, 0.07f32), (7.5f32, 0.13f32), (5.0f32, 0.3f32)] {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - r, h / 2.0 - r, 2.0 * r, 2.0 * r), radius: r, fill: ui.Color { a: alpha, ..tip } })
+        }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 3.0, h / 2.0 - 3.0, 6.0, 6.0), radius: 3.0, fill: over(tip, ui.Color.from_rgb(0xffffffu32, 1.0), 0.8) })
+    }
+}
+
+/// Tira de luces: encendida hasta `share`, apagada el resto. Con `glow` alumbra alrededor.
+pub fn led(mut v: ui.View<Msg>, s: State, at: ui.Rect, share: f32, turn: f32, glow: bool) {
+    let _ = v.paint_rect(ui.PaintRect { at, radius: at.h / 2.0, fill: s.look.track })
+    let lit = std.num.min(std.num.max(at.w * share, at.h), at.w)
+    let count = std.num.max((lit / 4.0).to_u64(), 1)
+    let step = lit / count.to_f32()
+    for i in 0..count {
+        let x = at.x + step * i.to_f32()
+        let c = light((x - at.x) / at.w * 0.9 - turn)
+        if glow { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, at.y - 3.0, step, at.h + 6.0), fill: ui.Color { a: 0.14, ..c } }) }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, at.y, step, at.h), radius: if i == 0 || i == count - 1 { at.h / 2.0 } else { 0.0 }, fill: c })
+    }
+}
+
+/// Trazo de puntas redondas.
+fn brush(width: f32, color: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink: color, caps: 3u32 } }
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// Arranca rápido y frena suave, de 0 a 1.
+pub fn ease_out(x: f32) -> f32 {
+    let left = 1.0 - std.num.min(std.num.max(x, 0.0), 1.0)
+    1.0 - left * left * left * left
+}
+
+/// El akaname: un espíritu de hollín con la cara de una terminal, `>_`, y la lengua RGB que se lleva el polvo.
+/// `age` son los segundos desde que apareció: con ellos respira, el cursor parpadea y sale la lengua. `icon.swift` dibuja el mismo.
+pub fn creature(mut v: ui.View<Msg>, s: State, w: f32, age: f32, happy: bool) {
+    let x: f32 = w / 2.0 - 70.0
+    let breath = std.f32.sin(age * 1.7) * 1.4
+    v.canvas("dibujo", ui.Size { w, h: 190.0 }) { mut c, _now =>
+        let soot = ui.Color.from_rgb(if s.look.dark { 0x26262cu32 } else { 0x1a1a1eu32 }, 1.0)
+        let rim = ui.Color.from_rgb(if s.look.dark { 0x56565fu32 } else { 0x1a1a1eu32 }, 1.0)
+        let glow = ui.Color.from_rgb(0xf6f6f8u32, 1.0)
+        // Primero el contorno, un poco más grueso, y encima el cuerpo: pies, mechones y panza en una sola silueta.
+        for pass in 0..2u64 {
+            let (more, color) = if pass == 0 { (2.4f32, rim) } else { (0.0f32, soot) }
+            for side in [-1.0f32, 1.0f32] { c.line(pt(x + side * 24.0, 136.0), pt(x + side * 28.0, 145.0), brush(15.0 + more, color)) }
+            for i in 0..3u64 {
+                let k = i.to_f32() - 1.0
+                let sway = std.f32.sin(age * 1.6 + k) * 2.4
+                c.quad_bezier(pt(x + k * 7.0, 54.0 + breath), pt(x + k * 9.0 - 2.0, 34.0 + breath), pt(x + 8.0 + k * 17.0 + sway, 27.0 + 7.0 * std.f32.abs(k) + breath), brush(8.0 + more, color))
+            }
+            c.line(pt(x - 17.0, 93.0 + breath), pt(x + 17.0, 93.0 + breath), brush(94.0 + more, color))
+        }
+        if happy {
+            for side in [-1.0f32, 1.0f32] {
+                c.line(pt(x + side * 25.0 - 9.0, 90.0 + breath), pt(x + side * 25.0, 79.0 + breath), brush(5.5, glow))
+                c.line(pt(x + side * 25.0, 79.0 + breath), pt(x + side * 25.0 + 9.0, 90.0 + breath), brush(5.5, glow))
+            }
+        } else {
+            c.line(pt(x - 32.0, 74.0 + breath), pt(x - 19.0, 84.0 + breath), brush(5.5, glow))
+            c.line(pt(x - 19.0, 84.0 + breath), pt(x - 32.0, 94.0 + breath), brush(5.5, glow))
+            // El otro ojo es el cursor: encendido 0,7 s y apagado 0,4 s.
+            let beat = age - 1.1 * std.f32.floor(age / 1.1)
+            c.line(pt(x + 17.0, 93.0 + breath), pt(x + 34.0, 93.0 + breath), brush(5.5, ui.Color { a: if beat < 0.7 { 1.0 } else { 0.18 }, ..glow }))
+        }
+        c.quad_bezier(pt(x - 9.0, 109.0 + breath), pt(x + 3.0, 117.0 + breath), pt(x + 15.0, 109.0 + breath), brush(4.0, glow))
+    }
+    // Aparte: un lienzo admite 256 trazos y descarta los demás sin avisar.
+    v.canvas("lengua", ui.Size { w, h: 190.0 }) { mut c, _now =>
+        // La lengua sale al llegar y luego ondea.
+        let reach = 190.0 * ease_out((age - 0.35) / 1.1)
+        if reach < 2.0 { return }
+        let steps: u64 = 60
+        for pass in 0..2u64 {
+            let from = tongue(x, breath, 0.0, reach, age)
+            for i in 1..steps + 1 {
+                let u = i.to_f32() / steps.to_f32()
+                let to = tongue(x, breath, u, reach, age)
+                let hue = light(u * 0.86 - age * 0.05)
+                if pass == 0 { c.line(from, to, brush(12.0 - 3.0 * u, hue)) }
+                else if i > 4 && i < steps - 5 { c.line(pt(from.x, from.y - 1.8), pt(to.x, to.y - 1.8), ui.canvas.StrokeStyle { width: 1.6, ink: ui.Color.from_rgb(0xffffffu32, 0.45) }) }
+                from = to
+            }
+        }
+        // Motas de polvo que la punta atrae.
+        let tip = tongue(x, breath, 1.0, reach, age)
+        for i in 0..5u64 {
+            let k = i.to_f32()
+            let turn = age * 0.32 + k * 0.2
+            let u = turn - std.f32.floor(turn)
+            let far = 46.0 * (1.0 - u * u)
+            let a = k * 1.9 - 1.0
+            let shown = std.num.min(u * 5.0, 1.0) * (1.0 - u * u * u) * 0.75
+            let at = pt(tip.x + 4.0 + far * std.f32.abs(std.f32.cos(a)), tip.y + far * 0.8 * std.f32.sin(a))
+            c.line(at, pt(at.x + 0.1, at.y), brush(2.4 + 1.6 * std.f32.abs(std.f32.sin(k * 2.0)), ui.Color { a: shown, ..s.look.muted }))
+        }
+    }
+}
+
+/// Un punto de la lengua: cae de la boca, se tiende y ondea más cuanto más lejos.
+fn tongue(x: f32, breath: f32, u: f32, reach: f32, age: f32) -> ui.canvas.Pt {
+    let fall = ease_out(u * 1.7)
+    let wave = std.f32.sin(u * 7.5 - age * 2.6) * 7.0 * u
+    pt(x + 3.0 + reach * (0.25 * u + 0.75 * u * u * (3.0 - 2.0 * u)), 113.0 + breath * (1.0 - u) + 40.0 * fall * std.num.min(reach / 90.0, 1.0) + wave)
+}
+
+/// Título y explicación en el centro cuando no hay nada que mostrar.
+pub fn empty_state(mut v: ui.View<Msg>, s: State, w: f32, symbol: str, title: str, body: str) {
+    let l = s.look
+    let heading = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(16.0, ui.FACE_SEMIBOLD) }, color: .Some(l.text) })
+    let text = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(13.0, ui.FACE_REGULAR) }, color: .Some(l.muted) })
+    v.col("vacio", ui.Box { w: .Fixed { pt: w }, align: .Center, gap: 6.0 }) { mut v =>
+        icon(mut v, "i", symbol, 26.0, l.outline)
+        gap_h(mut v, "aire", 6.0)
+        v.text("titulo", title, heading)
+        v.text_box("cuerpo", body, .Fixed { pt: std.num.min(440.0, w) }, .Hug, text)
+    }
+}
+
+pub fn gap_h(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fixed { pt: 1.0 }, .Fixed { pt: h }) }
+
+/// Rayas a 45° recortadas al rectángulo: se puede volver a generar.
+pub fn hatch(mut v: ui.View<Msg>, area: ui.Rect, color: ui.Color) {
+    // El grosor de la raya no debe salirse del rectángulo.
+    let r = ui.Rect.new(area.x + 0.7, area.y + 0.7, area.w - 1.4, area.h - 1.4)
+    let x = r.x - r.h
+    while x < r.right() {
+        // La raya sube desde (x, abajo) hasta (x + alto, arriba).
+        let from = std.num.max(x, r.x)
+        let to = std.num.min(x + r.h, r.right())
+        if to - from > 1.0 {
+            let (y0, y1) = (r.bottom() - (from - x), r.bottom() - (to - x))
+            let d: f32 = 0.7
+            v.tri(ui.engine.tri_solid(from - d, y0 - d, from + d, y0 + d, to + d, y1 + d, color, 1.0, ui.engine.NO_CLIP, 0u32))
+            v.tri(ui.engine.tri_solid(from - d, y0 - d, to + d, y1 + d, to - d, y1 - d, color, 1.0, ui.engine.NO_CLIP, 0u32))
+        }
+        x = x + 8.0
+    }
+}

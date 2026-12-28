@@ -1,0 +1,48 @@
+namespace limpia_blood
+
+// Números como los muestra el Finder.
+
+/// Un decimal, redondeando el .5 al par.
+fn one_decimal(value: u64, unit: u64) -> str {
+    let tenths = value / (unit / 10)
+    let rest = (value % (unit / 10)) * 2
+    if rest > unit / 10 || (rest == unit / 10 && tenths % 2 == 1) { tenths = tenths + 1 }
+    if tenths >= 1000 { "${(value + unit / 2) / unit}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+/// 1 GB son mil millones de bytes.
+pub fn size(bytes: u64) -> str {
+    if bytes < 1000 { return "$bytes B" }
+    if bytes < 1000000 { return "${(bytes + 500) / 1000} KB" }
+    if bytes < 1000000000 { return "${one_decimal(bytes, 1000000)} MB" }
+    if bytes < 1000000000000 { return "${one_decimal(bytes, 1000000000)} GB" }
+    "${one_decimal(bytes, 1000000000000)} TB"
+}
+
+/// 1250787 como «1 250 787», con espacios que no se cortan.
+pub fn thousands(number: u64) -> str {
+    let digits = "$number"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push("\u{a0}") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// 12.3 con un decimal.
+pub fn decimal(value: f64) -> str {
+    let tenths = (std.num.max(value, 0.0) * 10.0 + 0.5).to_u64()
+    "${tenths / 10}.${tenths % 10}"
+}
+
+/// 45 s, 12 min, 3 h 20 min, 2 días.
+pub fn duration(seconds: u64) -> str {
+    if seconds == 0 { return "menos de 1 s" }
+    if seconds < 60 { return "$seconds s" }
+    if seconds < 3600 { return "${seconds / 60} min" }
+    if seconds < 86400 {
+        return if seconds % 3600 >= 60 { "${seconds / 3600} h ${seconds % 3600 / 60} min" } else { "${seconds / 3600} h" }
+    }
+    if seconds < 172800 { "1 día" } else { "${seconds / 86400} días" }
+}

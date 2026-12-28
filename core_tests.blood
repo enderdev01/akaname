@@ -1,0 +1,200 @@
+namespace limpia_blood
+
+// Las mismas pruebas de seguridad que tiene la versión en Rust.
+
+fn put(home: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put_sized(home, path, 1)?
+}
+
+fn put_sized(home: str, path: str, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = "$home/$path"
+    std.sys.Fs.make_dir_all(std.path.parent(full) ?? "/")?
+    std.sys.Fs.write(full, Vec.filled(size, 1u8))?
+}
+
+test "solo se borra lo que prueba ser regenerable" {
+    provide { std.sys.Host, Mac } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = dir.path().clone()
+        for path in [
+            "DEV/web/package.json", "DEV/web/node_modules/a/x", "DEV/web/.next/x", "DEV/web/src/x", "DEV/suelto/node_modules/x",
+            "DEV/api/Cargo.toml", "DEV/api/target/x", "DEV/docs/target/x", "DEV/net/obj/project.assets.json", "DEV/net/bin/x",
+            "DEV/scripts/bin/x", "DEV/juego/ProjectSettings/ProjectVersion.txt", "DEV/juego/Library/x",
+            "DEV/wp/wp-content/plugins/p/composer.lock", "DEV/wp/wp-content/plugins/p/vendor/x",
+            "DEV/Cosa.app/Contents/package.json", "DEV/Cosa.app/Contents/node_modules/x",
+            "Library/Caches/com.spotify.client/x", "Library/Caches/com.apple.Safari/x", "Library/Logs/app/x",
+            "Library/Application Support/Cursor/Cache/x", "Library/Application Support/Cursor/Preferences",
+            "Library/Application Support/Cursor/User/x", "Library/Application Support/Otra/Cache/x",
+            "Library/Application Support/Google/Chrome/Default/Cookies", "Library/Application Support/Otra/Cookies",
+            ".npm/_npx/x", ".npm/otra/x", ".nvm/package.json", ".nvm/node_modules/x", "Documents/tesis/x",
+        ] { put(home, path)? }
+        for path in [
+            "DEV/web/node_modules", "DEV/web/.next", "DEV/api/target", "DEV/net/obj", "DEV/net/bin", "DEV/juego/Library",
+            "Library/Caches/com.spotify.client", "Library/Logs/app", "Library/Application Support/Cursor/Cache",
+            "Library/Application Support/Google/Chrome/Default/Cookies", ".npm/_npx",
+        ] { std.r#test.assert_eq(path, cleanable("$home/$path", home), true) }
+        for path in [
+            "DEV", "DEV/web", "DEV/web/src", "DEV/suelto/node_modules", "DEV/docs/target", "DEV/scripts/bin",
+            "DEV/wp/wp-content/plugins/p/vendor", "DEV/Cosa.app/Contents/node_modules", "Library", "Library/Caches",
+            "Library/Caches/com.apple.Safari", "Library/Logs", "Library/Application Support/Cursor",
+            "Library/Application Support/Cursor/User", "Library/Application Support/Otra/Cache",
+            "Library/Application Support/Otra/Cookies", ".npm", ".npm/otra", ".nvm/node_modules", "Documents/tesis",
+            "DEV/../Documents/tesis", "DEV/web/no-existe",
+            // Además: el disco no distingue mayúsculas, pero las reglas sí.
+            "dev/web/node_modules", "DEV/web/node_modules/",
+        ] { std.r#test.assert_eq(path, cleanable("$home/$path", home), false) }
+        assert !cleanable(home, home)
+        assert !cleanable("/", home)
+        assert !cleanable("/System", home)
+    }
+}
+
+test "un enlace simbólico nunca se borra" {
+    provide { std.sys.Host, Mac } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = dir.path().clone()
+        put(home, "Documents/tesis/x")?
+        put(home, "DEV/web/package.json")?
+        std.sys.Fs.symlink("$home/Documents/tesis", "$home/DEV/web/node_modules")?
+        assert !cleanable("$home/DEV/web/node_modules", home)
+        assert protected("$home/DEV/web/node_modules", home).is_some()
+    }
+}
+
+test "lo importante está protegido de la Papelera" {
+    provide { std.sys.Host, Mac } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = dir.path().clone()
+        for path in [".ssh/id", "Library/Keychains/x", "Library/Caches/app/x", "Documents/tesis/x", "DEV/web/x", "Library/Mobile Documents/a/x", "Library/Application Support/AddressBook/x", "Library/Application Support/Juego/x", "Library/Containers/com.apple.Notes/x", "Library/Algo/x", ".zshrc", "Pictures/Fotos.photoslibrary/originals/x", "Applications/Una.app/Contents/x", "DEV/Otra.app/Contents/x"] { put(home, path)? }
+        for path in [".ssh", ".ssh/id", "Library", "Library/Keychains", "Library/Keychains/x", "Library/Caches", "Documents", "Library/Mobile Documents/a", "library/keychains/x", "Library/Application Support/AddressBook", "Library/Containers/com.apple.Notes", "Library/Algo/x", ".zshrc", "Pictures/Fotos.photoslibrary", "Pictures/Fotos.photoslibrary/originals", "Applications/Una.app", "Applications/Una.app/Contents", "DEV/Otra.app/Contents"] {
+            std.r#test.assert_eq(path, protected("$home/$path", home).is_some(), true)
+        }
+        for path in ["DEV", "DEV/web", "Documents/tesis", "Library/Caches/app", "Library/Application Support/Juego", "DEV/Otra.app"] {
+            std.r#test.assert_eq(path, protected("$home/$path", home).is_none(), true)
+        }
+        for path in [home.clone(), "/", "/System", "/Users", "/usr/bin", "/Applications", "/Volumes"] {
+            std.r#test.assert_eq(path, protected(path, home).is_some(), true)
+        }
+    }
+}
+
+test "borra lo regenerable y respeta el resto" {
+    provide { std.sys.Host, Mac } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = dir.path().clone()
+        for path in ["DEV/web/package.json", "DEV/web/src/main.ts", "DEV/web/node_modules/a/b/c/x", "Documents/tesis.txt", "DEV/suelto/node_modules/a/x"] { put(home, path)? }
+        std.sys.Fs.symlink("$home/Documents", "$home/DEV/web/node_modules/enlace")?
+
+        assert delete("$home/DEV/web", home).is_some()
+        assert delete("$home/DEV/web/src", home).is_some()
+        assert delete("$home/DEV/suelto/node_modules", home).is_some()
+        assert delete("$home/DEV/web/node_modules", home).is_none()
+
+        assert !exists("$home/DEV/web/node_modules")
+        assert exists("$home/DEV/web/src/main.ts")
+        assert exists("$home/Documents/tesis.txt")
+        assert exists("$home/DEV/suelto/node_modules/a/x")
+    }
+}
+
+test "mide igual que du y cuenta una vez enlaces duros y clones" {
+    provide { std.sys.Host, std.os.Libc, Mac, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = dir.path().clone()
+        put_sized(root, "a/grande", 3000000)?
+        put_sized(root, "a/b/mediano", 1500000)?
+        put_sized(root, "a/b/日本-🚀", 10)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$root/a/grande"), std.path.OsPath.from_str("$root/a/b/copia"))?
+
+        let p = Progress.new()
+        let node = scan(root, p)
+        let cmd = std.sys.command("/usr/bin/du")
+        cmd.args = ["-sk", root.clone()]
+        let out = std.sys.Process.run(cmd)?.stdout
+        assert node.bytes == std.num.parse_u64(out.split("\t")[0])? * 1024
+        assert node.files == 4u32
+        assert detail("$root/a/b").find("日本-🚀").is_some()
+
+        let copy = std.sys.command("/bin/cp")
+        copy.args = ["-c", "$root/a/grande", "$root/clon1"]
+        let _ = std.sys.Process.run(copy)?
+        copy.args = ["-c", "$root/a/grande", "$root/clon2"]
+        let _ = std.sys.Process.run(copy)?
+        let q = Progress.new()
+        let again = scan(root, q)
+        assert again.files == 6u32
+        // El original y sus clones pesan una vez como clon; el enlace duro del original va aparte, igual que en Rust.
+        assert again.bytes <= node.bytes + 3100000
+    }
+}
+
+test "quitar descuenta en toda la ruta" {
+    provide { std.sys.Host, std.os.Libc, Mac, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = dir.path().clone()
+        put_sized(root, "a/b/x", 2000000)?
+        put_sized(root, "a/y", 4000000)?
+        let p = Progress.new()
+        let node = scan(root, p)
+        let before = node.bytes
+        let .Some(gone) = node.remove("a/b") else { assert false; return }
+        assert node.bytes == before - gone.bytes
+        assert node.find("a/b").is_none()
+        assert node.find("a").is_some()
+        assert node.remove("a/no-existe").is_none()
+    }
+}
+
+/// Lee la siguiente carpeta como lo haría un hilo. Falso si no queda ninguna.
+fn step(mut b: Board, p: Progress, once: std.sync.Mutex<Set<Shared>>, mut buf: Vec<u8>) -> Option<str> needs { Mac, std.os.Libc, std.sys.Fs } {
+    let .Some(todo) = b.next() else { return .None }
+    let path = todo.path.clone()
+    b.add(read_folder(move todo, p, once, KEEP_BYTES, mut buf))
+    .Some(path)
+}
+
+test "mide primero la carpeta personal y cada copia solo crece" {
+    provide { std.sys.Host, std.os.Libc, Mac, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = dir.path().clone()
+        let home = "$root/Users/yo"
+        let weight: u64 = 1000000
+        for path in ["System/a/x", "Applications/App/x", "Users/otra/x", "Users/yo/DEV/web/x", "Users/yo/DEV/web/node_modules/a/x", "Users/yo/Music/b/x"] {
+            // Pesos distintos: entre iguales el orden da lo mismo.
+            weight = weight * 2
+            put_sized(root, path, weight)?
+        }
+        let p = Progress.new()
+        let whole = scan(root, p)
+        let once = std.sync.Mutex.new(Set.new<Shared>())
+        defer { let _ = std.sync.Mutex.into_inner(move once) }
+        let buf: Vec<u8> = Vec.filled(65536, 0u8)
+        let b = Board.new(root, home, KEEP_BYTES)
+        let before: u64 = 0
+        let seen: u64 = 0
+        while step(mut b, p, once, mut buf) is .Some(path) {
+            if !b.home_done { assert under(home, path) || under(path, home) }
+            let copy = b.snapshot()
+            assert copy.bytes >= before && copy.bytes <= whole.bytes
+            std.r#test.assert_eq("a medias", copy.partial, b.root.is_none())
+            before = copy.bytes
+            if b.home_done && seen == 0 {
+                seen = copy.bytes
+                let .Some(mine) = copy.find("Users/yo") else { assert false; return }
+                let .Some(same) = whole.find("Users/yo") else { assert false; return }
+                assert mine == same
+            }
+        }
+        assert seen > 0 && seen < whole.bytes
+        let .Some(end) = b.root.take() else { assert false; return }
+        end.name = root.clone()
+        assert end == whole
+    }
+}

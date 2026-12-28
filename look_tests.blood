@@ -1,0 +1,56 @@
+namespace limpia_blood
+
+test "los pesos se leen como en el Finder" {
+    std.r#test.assert_eq("cero", size(0), "0 B")
+    std.r#test.assert_eq("KB", size(38000), "38 KB")
+    std.r#test.assert_eq("MB", size(1250000), "1.2 MB")
+    std.r#test.assert_eq("GB", size(494384795648), "494 GB")
+    std.r#test.assert_eq("decimales", size(28970000000), "29.0 GB")
+    std.r#test.assert_eq("millones", thousands(4915643), "4\u{a0}915\u{a0}643")
+    std.r#test.assert_eq("docena", thousands(12), "12")
+    std.r#test.assert_eq("duración", duration(12000), "3 h 20 min")
+}
+
+test "el texto se lee sobre cualquier cuadro" {
+    for dark in [false, true] {
+        let s = Scheme.new(dark)
+        assert contrast(s.text, s.surface) >= 4.5 && contrast(s.muted, s.card) >= 4.5 && contrast(s.muted, s.surface) >= 4.5
+        assert contrast(s.muted, s.dialog) >= 4.5 && contrast(s.warning, s.card) >= 4.5 && contrast(s.warning, s.dialog) >= 4.5
+        assert contrast(s.on_action, s.action) >= 4.5
+        for slot in 0..9u8 {
+            for depth in 0..3u64 {
+                for open in [false, true] {
+                    let fill = s.tile(if slot == 8u8 { .None } else { .Some(slot) }, depth, open)
+                    assert contrast(fill, over(fill, ink(fill), 0.75)) >= 4.5
+                }
+            }
+        }
+    }
+}
+
+test "cada cuadro mide lo que pesa, no se sale ni se encima" {
+    let area = ui.Rect.new(10.0, 20.0, 600.0, 400.0)
+    let weights: Vec<f64> = [60.0, 25.0, 8.0, 4.0, 2.0, 1.0]
+    let rects = squarify(weights, area)
+    assert rects.len() == 6
+    for i in 0..6u64 {
+        let r = rects[i]
+        assert (r.w.to_f64() * r.h.to_f64() - weights[i] * 2400.0).abs() < 5.0
+        assert r.x >= 9.9 && r.y >= 19.9 && r.right() <= 610.1 && r.bottom() <= 420.1
+        for j in i + 1..6u64 {
+            let o = rects[j]
+            assert r.right() <= o.x + 0.2 || o.right() <= r.x + 0.2 || r.bottom() <= o.y + 0.2 || o.bottom() <= r.y + 0.2
+        }
+    }
+}
+
+test "junta lo que no se vería" {
+    let root = Node { bytes: 1500000000 }
+    root.children.push(Node { name: "grande", bytes: 1000000000 })
+    for i in 0..500u64 { root.children.push(Node { name: "f$i", bytes: 1000000 }) }
+    let tiles = layout(folder_blocks(root, "/x"), ui.Rect.new(0.0, 0.0, 300.0, 100.0))
+    assert tiles.len() == 2
+    std.r#test.assert_eq("grande", tiles[0].label, "grande")
+    std.r#test.assert_eq("resto", tiles[1].label, "500 más")
+    assert tiles[0].bytes + tiles[1].bytes == 1500000000
+}

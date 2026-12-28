@@ -1,0 +1,79 @@
+namespace limpia_blood
+
+/// Llamadas de macOS que la librería de Blood no trae. Tamaños y posiciones comprobados con el SDK.
+pub shareable extern service Mac {
+    fn getattrlistbulk(fd: i32, @ptr mut wanted: [u32], mut buf: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk";
+    fn realpath(@ptr path: [u8], @ptr mut out: [u8]) -> Option<std.ffi.Ptr<u8>> = "realpath";
+    fn statfs(@ptr path: [u8], @ptr mut out: [u8]) -> i32 fails { std.os.Errno } = "statfs";
+    fn proc_listallpids(@ptr mut buf: [u8], size: i32) -> i32 = "proc_listallpids";
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, @ptr mut buf: [u8], size: i32) -> i32 = "proc_pidinfo";
+    fn proc_pid_rusage(pid: i32, flavor: i32, @ptr mut buf: [u8]) -> i32 = "proc_pid_rusage";
+    fn proc_pidpath(pid: i32, @ptr mut buf: [u8], size: u32) -> i32 = "proc_pidpath";
+    fn getuid() -> u32 = "getuid";
+    fn mach_timebase_info(@ptr mut info: [u32]) -> i32 = "mach_timebase_info";
+    fn sysctlbyname(@ptr name: [u8], @ptr mut out: [u8], mut size: u64, new: Option<std.ffi.Ptr<u8>>, new_size: u64) -> i32 = "sysctlbyname";
+    fn setiopolicy_np(kind: i32, scope: i32, policy: i32) -> i32 = "setiopolicy_np";
+}
+
+/// Texto terminado en NUL dentro de un búfer que llenó el sistema.
+fn c_text(buf: [u8]) -> str {
+    let end: u64 = 0
+    while end < buf.len() && buf[end] != 0u8 { end = end + 1 }
+    std.path.OsPath.from_bytes(buf[0..end]).to_str_lossy()
+}
+
+/// Texto como lo espera C. Un NUL en medio lo cortaría y nombraría otra ruta: se rechaza.
+pub fn c_path(path: str) -> Option<std.bytes.Bytes> {
+    try { .Some(std.path.OsPath.from_str(path).to_cstr()?) } catch { std.Malformed { .. } => .None }
+}
+
+/// La ruta es la verdadera: existe, sin enlaces simbólicos y con las mayúsculas del disco.
+pub fn is_canonical(path: str) -> bool needs { Mac } {
+    let .Some(raw) = c_path(path) else { return false }
+    let out: Vec<u8> = Vec.filled(1025, 0u8)
+    if Mac.realpath(raw, mut out).is_none() { return false }
+    c_text(out) == path
+}
+
+/// Evita que leer iCloud descargue archivos que solo están en la nube.
+pub fn never_download() needs { Mac } {
+    // IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF
+    let _ = Mac.setiopolicy_np(3, 0, 1)
+}
+
+@derive(Copy)
+pub struct Capacity { total: u64, free: u64, items: u64, hidden: bool }
+
+pub fn capacity(mount: str) -> Option<Capacity> needs { Mac } {
+    let .Some(raw) = c_path(mount) else { return .None }
+    let info: Vec<u8> = Vec.filled(2168, 0u8)
+    let ok = try { let _ = Mac.statfs(raw, mut info)?; true } catch { std.os.Errno { .. } => false }
+    if !ok { return .None }
+    let block = std.bytes.load_u32_le(info, 0).to_u64()
+    .Some(Capacity {
+        total: std.bytes.load_u64_le(info, 8) * block,
+        free: std.bytes.load_u64_le(info, 24) * block,
+        items: std.bytes.load_u64_le(info, 32) - std.num.min(std.bytes.load_u64_le(info, 40), std.bytes.load_u64_le(info, 32)),
+        hidden: (std.bytes.load_u32_le(info, 64) & 1048576u32) != 0u32,
+    })
+}
+
+pub fn all_pids() -> Vec<i32> needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(65536, 0u8)
+    let count = Mac.proc_listallpids(mut buf, 65536)
+    let pids: Vec<i32> = []
+    for i in 0..std.num.max(count, 0).to_u64() { pids.push(std.bytes.load_i32_le(buf, i * 4)) }
+    pids
+}
+
+/// Carpeta de trabajo de cada proceso abierto.
+pub fn working_folders() -> Vec<str> needs { Mac } {
+    let found: Vec<str> = []
+    let info: Vec<u8> = Vec.filled(2352, 0u8)
+    for pid in all_pids() {
+        if Mac.proc_pidinfo(pid, 9, 0, mut info, 2352) != 2352 { continue }
+        let path = c_text(info[152..1176])
+        if path.len() > 1 { found.push(move path) }
+    }
+    found
+}

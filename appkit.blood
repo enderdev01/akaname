@@ -1,0 +1,137 @@
+namespace limpia_blood
+
+// Lo que solo AppKit sabe: Papelera, apps abiertas, a qué app pertenece una caché.
+
+/// Objeto de Objective-C prestado por la reserva actual: no se guarda.
+@derive(Copy)
+@repr(transparent) pub struct Obj { priv raw: u64 }
+
+/// Solo clases que Apple permite usar desde cualquier hilo.
+pub shareable extern service AppKit {
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush";
+    fn pool_pop(pool: u64) = "objc_autoreleasePoolPop";
+    @objc_class("NSString") fn string_class() -> objc.ObjcClass
+    @objc_class("NSURL") fn url_class() -> objc.ObjcClass
+    @objc_class("NSFileManager") fn files_class() -> objc.ObjcClass
+    @objc_class("NSWorkspace") fn workspace_class() -> objc.ObjcClass
+    @objc_class("NSRunningApplication") fn app_class() -> objc.ObjcClass
+    @objc_class("NSProcessInfo") fn process_class() -> objc.ObjcClass
+    @objc("processInfo") fn process_info(cls: objc.ObjcClass) -> Option<Obj>
+    @objc("beginActivityWithOptions:reason:") fn begin_activity(p: Obj, options: u64, reason: Obj) -> Option<Obj>
+    @objc("retain") fn retain(o: Obj) -> Option<Obj>
+    @objc("stringWithUTF8String:") fn string(cls: objc.ObjcClass, @ptr text: [u8]) -> Option<Obj>
+    @objc("getCString:maxLength:encoding:") fn copy_text(s: Obj, @ptr mut out: [u8], size: u64, encoding: u64) -> bool
+    @objc("fileURLWithPath:") fn file_url(cls: objc.ObjcClass, path: Obj) -> Option<Obj>
+    @objc("path") fn url_path(url: Obj) -> Option<Obj>
+    @objc("defaultManager") fn default_manager(cls: objc.ObjcClass) -> Option<Obj>
+    @objc("trashItemAtURL:resultingItemURL:error:") fn trash_item(files: Obj, url: Obj, result: Option<std.ffi.Ptr<u8>>, error: Option<std.ffi.Ptr<u8>>) -> bool
+    @objc("sharedWorkspace") fn shared_workspace(cls: objc.ObjcClass) -> Option<Obj>
+    @objc("runningApplications") fn running_applications(w: Obj) -> Option<Obj>
+    @objc("URLForApplicationWithBundleIdentifier:") fn url_for_app(w: Obj, id: Obj) -> Option<Obj>
+    @objc("accessibilityDisplayShouldReduceMotion") fn reduces_motion(w: Obj) -> bool
+    @objc("count") fn count(list: Obj) -> u64
+    @objc("objectAtIndex:") fn at(list: Obj, i: u64) -> Option<Obj>
+    @objc("activationPolicy") fn policy(app: Obj) -> i64
+    @objc("processIdentifier") fn app_pid(app: Obj) -> i32
+    @objc("bundleURL") fn bundle_url(app: Obj) -> Option<Obj>
+    @objc("localizedName") fn app_name(app: Obj) -> Option<Obj>
+    @objc("runningApplicationWithProcessIdentifier:") fn app_with_pid(cls: objc.ObjcClass, pid: i32) -> Option<Obj>
+    @objc("terminate") fn terminate(app: Obj) -> bool
+}
+
+fn text_of(s: Option<Obj>) -> str needs { AppKit } {
+    let .Some(text) = s else { return "" }
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
+    if AppKit.copy_text(text, mut buf, 4096, 4) { c_text(buf) } else { "" }
+}
+
+fn path_of(url: Option<Obj>) -> Option<str> needs { AppKit } {
+    let .Some(found) = url else { return .None }
+    let path = text_of(AppKit.url_path(found))
+    if path.is_empty() { .None } else { .Some(path) }
+}
+
+/// Mueve a la Papelera. Falso si macOS no pudo.
+pub fn move_to_trash(path: str) -> bool needs { AppKit } {
+    let .Some(raw) = c_path(path) else { return false }
+    let pool = AppKit.pool_push()
+    defer AppKit.pool_pop(pool)
+    let .Some(text) = AppKit.string(AppKit.string_class(), raw) else { return false }
+    let .Some(url) = AppKit.file_url(AppKit.url_class(), text) else { return false }
+    let .Some(files) = AppKit.default_manager(AppKit.files_class()) else { return false }
+    AppKit.trash_item(files, url, .None, .None)
+}
+
+/// Apps abiertas y cómo se muestran: con ventana, solo en la barra de menús o de fondo.
+pub fn running_apps() -> Vec<Running> needs { AppKit } {
+    let pool = AppKit.pool_push()
+    defer AppKit.pool_pop(pool)
+    let out: Vec<Running> = []
+    let .Some(w) = AppKit.shared_workspace(AppKit.workspace_class()) else { return out }
+    let .Some(list) = AppKit.running_applications(w) else { return out }
+    for i in 0..AppKit.count(list) {
+        let .Some(app) = AppKit.at(list, i) else { continue }
+        let .Some(bundle) = path_of(AppKit.bundle_url(app)) else { continue }
+        let name = text_of(AppKit.app_name(app))
+        if name.is_empty() { name = stem(bundle) }
+        let kind: AppKind = match AppKit.policy(app) { 0 => .Window, 1 => .MenuBar, _ => .Background }
+        out.push(Running { bundle, name, kind, pid: AppKit.app_pid(app) })
+    }
+    out
+}
+
+/// La app a la que pertenece una carpeta de caché, por identificador o por nombre.
+pub fn app_for(owner: str) -> Option<str> needs { AppKit, std.sys.Fs } {
+    let id = match owner {
+        "Google" => "com.google.Chrome",
+        "BraveSoftware" => "com.brave.Browser",
+        "Code" => "com.microsoft.VSCode",
+        _ => owner.clone(),
+    }
+    for ending in [".ShipIt", ".helper", ".Updater"] {
+        if id.ends_with(ending) { id = id[0..id.len() - ending.len()].clone(); break }
+    }
+    if !id.contains(".") {
+        let app = "/Applications/$id.app"
+        return if exists(app) { .Some(app) } else { .None }
+    }
+    let .Some(raw) = c_path(id) else { return .None }
+    let pool = AppKit.pool_push()
+    defer AppKit.pool_pop(pool)
+    let .Some(text) = AppKit.string(AppKit.string_class(), raw) else { return .None }
+    let .Some(w) = AppKit.shared_workspace(AppKit.workspace_class()) else { return .None }
+    path_of(AppKit.url_for_app(w, text))
+}
+
+/// Le pide a la app que salga, como «Salir» de su menú: puede preguntar si guardar.
+pub fn quit_app(pid: i32) -> bool needs { AppKit } {
+    let pool = AppKit.pool_push()
+    defer AppKit.pool_pop(pool)
+    if AppKit.app_with_pid(AppKit.app_class(), pid) is .Some(app) { AppKit.terminate(app) } else { false }
+}
+
+/// Con la ventana tapada, macOS frena la app y el análisis tarda varias veces más. Esto se lo impide; el Mac sí puede dormir.
+// shortcut: dura mientras la app está abierta; si gasta tapada, terminarla con endActivity: al acabar cada análisis.
+pub fn stay_awake() needs { AppKit } {
+    let pool = AppKit.pool_push()
+    defer AppKit.pool_pop(pool)
+    let .Some(raw) = c_path("Analizar el disco") else { return }
+    let .Some(reason) = AppKit.string(AppKit.string_class(), raw) else { return }
+    let .Some(process) = AppKit.process_info(AppKit.process_class()) else { return }
+    // NSActivityUserInitiatedAllowingIdleSystemSleep
+    if AppKit.begin_activity(process, 0xEFFFFFu64, reason) is .Some(token) { let _ = AppKit.retain(token) }
+}
+
+/// Ajuste «Reducir movimiento» de macOS.
+pub fn reduced_motion() -> bool needs { AppKit } {
+    let pool = AppKit.pool_push()
+    defer AppKit.pool_pop(pool)
+    if AppKit.shared_workspace(AppKit.workspace_class()) is .Some(w) { AppKit.reduces_motion(w) } else { false }
+}
+
+/// El panel de `guide.m` para arrastrar la app a la lista de permisos. Solo desde el hilo de la ventana.
+pub extern service Guide {
+    fn show() = "akaname_guide_show";
+    fn hide() = "akaname_guide_hide";
+    fn state() -> i32 = "akaname_guide_state";
+}

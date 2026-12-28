@@ -1,0 +1,30 @@
+namespace limpia_blood
+
+/// Sin argumentos abre la app.
+/// `--medir CARPETA` mide sin ventana, para comparar con la versión en Rust.
+/// `--probar CARPETA [--capturas CARPETA]` abre la app con esa carpeta como si fuera la personal.
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.os.Libc, Mac, AppKit, Guide, std.tasks.PoolTasks, ui.WindowHost } {
+        let args = std.os.args()
+        never_download()
+        if args.len() == 2 && args[0] == "--medir" {
+            let p = Progress.new()
+            let start = std.sys.Clock.now()
+            // Con `HOME` dentro, también dice cuándo hubo algo que enseñar y cuándo quedó lista.
+            let (first, ready): (u64, u64) = (0, 0)
+            let tree = scan_live(args[1], std.sys.Env.var("HOME") ?? "", p) { move _tree, done =>
+                let at = (std.sys.Clock.now() - start) / 1000000
+                if first == 0 { first = at }
+                if done { ready = at }
+            }
+            let ms = (std.sys.Clock.now() - start) / 1000000
+            std.sys.Stdio.write_out("bytes=${tree.bytes} archivos=${tree.files} sin_permiso=${p.denied.load(.Relaxed)} ms=$ms primero=$first personal=$ready\n")?
+        } else if args.len() >= 2 && args[0] == "--probar" {
+            let home = std.sys.Fs.resolve(args[1])?
+            let shots: Option<str> = if args.len() >= 4 && args[2] == "--capturas" { .Some(args[3].clone()) } else { .None }
+            window(home, false, [Disk { name: "Macintosh HD", mount: home.clone(), total: 494000000000, free: 41700000000 }], true, shots, if args.len() == 5 && args[4] == "--minima" { (860.0, 560.0) } else { (1180.0, 780.0) })
+        } else {
+            window(std.sys.Env.var("HOME") ?? "/", true, disks(), has_full_access(), .None, (1180.0, 780.0))
+        }
+    }
+}

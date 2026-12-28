@@ -1,0 +1,399 @@
+namespace limpia_blood
+
+// Convierte el árbol del disco en grupos que se pueden limpiar, cada uno con su motivo.
+
+@derive(Eq)
+pub enum Action {
+    /// Para siempre. Solo rutas que pasan `cleanable`.
+    Delete
+    Trash
+    EmptyTrash
+    Simulator { id: str }
+    Docker
+    /// La app entera y sus datos, a la Papelera.
+    App { id: str }
+}
+
+pub struct Item {
+    title: str,
+    detail: str = "",
+    paths: Vec<str> = [],
+    /// Qué había en cada ruta al preguntar. Lo pone `seal`.
+    ids: Vec<Option<std.sys.FileId>> = [],
+    /// Peso de cada ruta, cuando la pregunta las enseña una por una.
+    sizes: Vec<u64> = [],
+    bytes: u64 = 0,
+    action: Action = .Delete,
+    /// App dueña, para mostrar su icono.
+    app: Option<str> = .None,
+    /// Días sin cambios del proyecto.
+    idle_days: Option<u32> = .None,
+    /// Aviso que impide sugerirlo.
+    warning: Option<str> = .None,
+    /// Ni siquiera se puede marcar a mano.
+    locked: bool = false,
+    suggested: bool = true,
+    selected: bool = false,
+}
+
+pub struct Group { title: str, note: str, items: Vec<Item> = [] }
+
+pub struct Findings { dev: Vec<Group> = [], junk: Vec<Group> = [] }
+
+/// Marca lo seguro: proyectos con al menos `idle_days` sin tocar y nada que esté en uso.
+pub fn suggest(mut groups: Vec<Group>, idle_days: u32) {
+    for g in mut groups {
+        for i in mut g.items {
+            i.selected = i.suggested && i.warning.is_none() && (i.idle_days ?? 4294967295u32) >= idle_days
+        }
+    }
+}
+
+pub fn selected_bytes(groups: [Group]) -> u64 {
+    let sum: u64 = 0
+    for g in groups { for i in g.items { if i.selected { sum = sum + i.bytes } } }
+    sum
+}
+
+pub fn group_bytes(g: Group) -> u64 {
+    let sum: u64 = 0
+    for i in g.items { sum = sum + i.bytes }
+    sum
+}
+
+/// Salida de una orden, o nada si no pudo ejecutarse o terminó con error.
+pub fn run(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    try { .Some(std.sys.Process.run(cmd)?.stdout) } catch { std.sys.IoError { .. } => .None, std.sys.Nonzero { .. } => .None }
+}
+
+/// Qué carpetas están usando los programas abiertos.
+pub struct InUse { folders: Vec<str>, commands: str }
+
+pub fn InUse.now() -> InUse needs { Mac, std.sys.Process } {
+    InUse { folders: working_folders(), commands: run("/bin/ps", ["-axww", "-o", "command="]) ?? "" }
+}
+
+/// Un proceso trabaja dentro de `project`, o su orden menciona algo dentro de `path`.
+pub fn InUse.any(u: InUse, path: str, project: str) -> bool {
+    for f in u.folders { if under(f, project) { return true } }
+    u.commands.contains("$path/")
+}
+
+struct Search { home: str, in_use: InUse, open_apps: Vec<str> }
+
+/// `fresh`: el árbol es de ahora y no el guardado. Solo entonces se pregunta a simctl y a Docker, que tardan segundos.
+pub fn find(tree: Node, mount: str, home: str, real: bool, fresh: bool, move in_use: InUse) -> Findings
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac, AppKit } {
+    let .Some(rel) = relative_to(home, mount) else { return Findings {} }
+    let .Some(root) = tree.find(rel) else { return Findings {} }
+    let open_apps: Vec<str> = []
+    for r in running_apps() { open_apps.push(r.bundle.clone()) }
+    let s = Search { home: home.clone(), in_use: move in_use, open_apps }
+
+    let dev = projects(s, root)
+    dev.sort_by { a, b => group_bytes(b).cmp(group_bytes(a)) }
+    dev.push(tool_group(s, root))
+    if real && fresh {
+        // Fuera de la carpeta de prueba estas órdenes tocarían los simuladores y el Docker de verdad.
+        dev.push(simulators(root))
+        dev.push(docker())
+    }
+    let junk: Vec<Group> = [app_caches(s, root), logs(s, root), cookies(s), installers(s)]
+    if real { junk.push(trash_group(root)) }
+    tidy(mut dev)
+    tidy(mut junk)
+    Findings { dev, junk }
+}
+
+fn tidy(mut groups: Vec<Group>) {
+    groups.retain { g => !g.items.is_empty() }
+    for g in mut groups {
+        g.items.sort_by { a, b => if a.locked != b.locked { if a.locked { std.Ordering.Greater } else { std.Ordering.Less } } else { b.bytes.cmp(a.bytes) } }
+    }
+}
+
+pub struct Artifact { path: str, kind: u8, bytes: u64 }
+
+/// Artefactos dentro de una carpeta, sin entrar en ocultas ni en apps empaquetadas.
+pub fn artifacts(node: Node, path: str, mut out: Vec<Artifact>) {
+    if node.artifact is .Some(kind) { out.push(Artifact { path: path.clone(), kind, bytes: node.bytes }); return }
+    if node.name.starts_with(".") || node.name.ends_with(".app") { return }
+    for c in node.children { if c.is_dir { artifacts(c, std.path.join(path, c.name), mut out) } }
+}
+
+fn projects(s: Search, root: Node) -> Vec<Group> needs { std.sys.Fs, std.sys.Clock } {
+    let groups: Vec<Group> = []
+    for k in 0..ARTIFACT_KINDS.to_u64() { groups.push(Group { title: artifact_label(k.to_u8()), note: artifact_restore(k.to_u8()) }) }
+    for c in root.children {
+        if !c.is_dir || !may_hold_projects(c.name) { continue }
+        let found: Vec<Artifact> = []
+        artifacts(c, std.path.join(s.home, c.name), mut found)
+        for a in found { groups[a.kind.to_u64()].items.push(project(s, root, a)) }
+    }
+    groups
+}
+
+fn project(s: Search, root: Node, a: Artifact) -> Item needs { std.sys.Fs, std.sys.Clock } {
+    let parent = std.path.parent(a.path) ?? "/"
+    // Un repositorio cuenta entero: si tocaste cualquier parte, sigue vivo.
+    let repo = parent.clone()
+    let locked_versions = false
+    let found_repo = false
+    let at = parent.clone()
+    while at != s.home && under(at, s.home) {
+        if !found_repo && exists("$at/.git") { repo = at.clone(); found_repo = true }
+        for lock in ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"] {
+            if exists("$at/$lock") { locked_versions = true }
+        }
+        at = std.path.parent(at) ?? "/"
+    }
+    let newest: u32 = 4294967295u32
+    if relative_to(repo, s.home) is .Some(rel) { if root.find(rel) is .Some(n) { newest = n.newest } }
+    let last = std.num.max(newest, last_commit(repo)).to_u64()
+    let now = seconds_now()
+    let idle = ((now - std.num.min(last, now)) / 86400).to_u32()
+
+    let rel = relative_to(parent, s.home) ?? parent.clone()
+    // Sin la primera carpeta: «DEV/tienda» se muestra como «tienda».
+    let title = try { let cut = rel.find("/")?; rel[cut + 1..rel.len()].clone() } catch { std.NotFound { .. } => rel.clone() }
+    let item = Item { title, detail: untouched(idle), bytes: a.bytes, idle_days: .Some(idle) }
+    item.paths.push(a.path.clone())
+    if s.in_use.any(a.path, parent) {
+        item.warning = .Some("Hay un programa trabajando ahí")
+    } else if a.kind == 0u8 && !locked_versions {
+        item.warning = .Some("Sin lockfile: podría instalar otras versiones")
+    }
+    item
+}
+
+pub fn seconds_now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000000).to_u64() }
+
+fn modified(path: str) -> u32 needs { std.sys.Fs } {
+    try { (std.num.max(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.modified.ns, 0) / 1000000000).to_u32() } catch { std.sys.IoError { .. } => 0u32 }
+}
+
+/// Último commit o cambio de rama. En un worktree, `.git` es un archivo que apunta a la carpeta real.
+fn last_commit(root: str) -> u32 needs { std.sys.Fs } {
+    let folder = "$root/.git"
+    let text = try { std.sys.Fs.read_text(folder)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    if text.starts_with("gitdir: ") {
+        let target = text[8..text.len()].trim()
+        folder = if target.starts_with("/") { target.clone() } else { "$root/$target" }
+    }
+    modified("$folder/logs/HEAD")
+}
+
+fn untouched(days: u32) -> str {
+    if days == 0u32 { return "Cambió hoy" }
+    if days < 30u32 { return if days == 1u32 { "Cambió hace 1 día" } else { "Cambió hace $days días" } }
+    if days < 365u32 { let n = days / 30u32; return if n == 1u32 { "Sin tocar hace 1 mes" } else { "Sin tocar hace $n meses" } }
+    let n = days / 365u32
+    if n == 1u32 { "Sin tocar hace 1 año" } else { "Sin tocar hace $n años" }
+}
+
+fn tool_group(s: Search, root: Node) -> Group {
+    let g = Group { title: "Cachés de herramientas", note: "npm, Cargo, Gradle, Xcode y similares" }
+    for c in tool_caches() {
+        let .Some(node) = root.find(c.path) else { continue }
+        let path = std.path.join(s.home, c.path)
+        let item = Item { title: c.title.clone(), detail: c.restore.clone(), bytes: node.bytes, suggested: c.suggested }
+        if s.in_use.any(path, path) { item.warning = .Some("En uso ahora") }
+        item.paths.push(path)
+        g.items.push(move item)
+    }
+    g
+}
+
+fn simulators(root: Node) -> Group needs { std.sys.Process } {
+    let g = Group { title: "Simuladores de iOS", note: "Datos dentro de cada iPhone simulado" }
+    let .Some(devices) = root.find("Library/Developer/CoreSimulator/Devices") else { return g }
+    let list = run("/usr/bin/xcrun", ["simctl", "list", "devices"]) ?? ""
+    for line in list.split("\n") {
+        let .Some(sim) = simulator(line) else { continue }
+        let .Some(node) = devices.find(sim.id) else { continue }
+        // Uno sin usar; borrarlo no recupera nada.
+        if node.bytes < 100000000 { continue }
+        let item = Item { title: sim.name.clone(), detail: "Queda como recién creado, sin las apps que instalaste en él", bytes: node.bytes, action: .Simulator(sim.id.clone()), suggested: false }
+        if sim.state != "Shutdown" { item.warning = .Some("Está encendido: apágalo para limpiarlo"); item.locked = true }
+        g.items.push(move item)
+    }
+    g
+}
+
+@derive(Eq)
+struct Sim { name: str, id: str, state: str }
+
+fn last_paren(text: str) -> Option<(str, str)> {
+    if !text.ends_with(")") { return .None }
+    let cut: Option<u64> = .None
+    for i in 0..text.len() - 1 { if text.byte(i) == 32u8 && text.byte(i + 1) == 40u8 { cut = .Some(i) } }
+    let .Some(at) = cut else { return .None }
+    .Some((text[0..at].clone(), text[at + 2..text.len() - 1].clone()))
+}
+
+/// «    iPhone Air (6A8F…) (Shutdown) » a nombre, identificador y estado.
+fn simulator(line: str) -> Option<Sim> {
+    let .Some((rest, state)) = last_paren(line.trim()) else { return .None }
+    let .Some((name, id)) = last_paren(rest) else { return .None }
+    if id.len() == 36 { .Some(Sim { name, id, state }) } else { .None }
+}
+
+fn docker() -> Group needs { std.sys.Process, std.sys.Fs } {
+    let g = Group { title: "Docker", note: "Se descarga o compila otra vez" }
+    let .Some(program) = docker_program() else { return g }
+    let item = Item { title: "Imágenes sin contenedor y caché de compilación", detail: "Los volúmenes con tus datos no se tocan", action: .Docker, suggested: false }
+    if !docker_is_local(program) {
+        item.warning = .Some("Tu Docker apunta a otro equipo")
+        item.locked = true
+    } else if run(program, ["system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"]) is .Some(out) {
+        item.bytes = docker_reclaimable(out)
+    } else {
+        item.warning = .Some("Abre Docker Desktop y vuelve a analizar")
+        item.locked = true
+    }
+    g.items.push(move item)
+    g
+}
+
+/// Con un contexto remoto, limpiar borraría las imágenes de otro equipo.
+pub fn docker_is_local(program: str) -> bool needs { std.sys.Process } {
+    (run(program, ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]) ?? "").trim().starts_with("unix://")
+}
+
+pub fn docker_program() -> Option<str> needs { std.sys.Fs } {
+    for p in ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"] { if exists(p) { return .Some(p.clone()) } }
+    .None
+}
+
+/// Suma las filas «Images» y «Build Cache», con formato «5.3GB (40%)».
+fn docker_reclaimable(output: str) -> u64 {
+    let sum: u64 = 0
+    for line in output.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() < 2 || !one_of(parts[0], ["Images", "Build Cache"]) { continue }
+        let size = parts[1].split(" ")[0].clone()
+        let units = ["TB", "GB", "MB", "kB", "B"]
+        let factors = [1000000000000.0f64, 1000000000.0, 1000000.0, 1000.0, 1.0]
+        for i in 0..5u64 {
+            if size.ends_with(units[i]) {
+                let number = try { std.num.parse_f64(size[0..size.len() - units[i].len()])? } catch { std.Malformed { .. } => 0.0 }
+                sum = sum + (number * factors[i]).to_u64()
+                break
+            }
+        }
+    }
+    sum
+}
+
+struct Cache { owner: str, path: str, bytes: u64 }
+
+fn add_cache(s: Search, owner: str, move path: str, bytes: u64, mut found: Vec<Cache>) needs { std.sys.Fs, Mac } {
+    // La propia guarda el último análisis, para abrir al instante.
+    if owner.starts_with(APP_ID) || !cleanable(path, s.home) { return }
+    let rel = relative_to(path, s.home) ?? ""
+    for c in tool_caches() { if c.path == rel { return } }
+    found.push(Cache { owner: owner.clone(), path, bytes })
+}
+
+fn support_caches(s: Search, owner: str, node: Node, path: str, depth: u64, mut found: Vec<Cache>) needs { std.sys.Fs, Mac } {
+    if cleanable(path, s.home) { add_cache(s, owner, path.clone(), node.bytes, mut found); return }
+    if depth == 0 { return }
+    for c in node.children { if c.is_dir { support_caches(s, owner, c, std.path.join(path, c.name), depth - 1, mut found) } }
+}
+
+fn app_caches(s: Search, root: Node) -> Group needs { std.sys.Fs, Mac, AppKit } {
+    let found: Vec<Cache> = []
+    if root.find("Library/Caches") is .Some(n) {
+        for o in n.children { add_cache(s, o.name, "${s.home}/Library/Caches/${o.name}", o.bytes, mut found) }
+    }
+    if root.find("Library/Containers") is .Some(n) {
+        for o in n.children {
+            if o.find("Data/Library/Caches") is .Some(c) { add_cache(s, o.name, "${s.home}/Library/Containers/${o.name}/Data/Library/Caches", c.bytes, mut found) }
+        }
+    }
+    if root.find("Library/Application Support") is .Some(n) {
+        for o in n.children { if o.is_dir { support_caches(s, o.name, o, "${s.home}/Library/Application Support/${o.name}", 3, mut found) } }
+    }
+
+    let g = Group { title: "Cachés de apps", note: "Copias temporales, separadas por app" }
+    let index: Map<str, u64> = Map.new()
+    for c in found {
+        let app = app_for(c.owner)
+        let key = app.clone() ?? c.owner.clone()
+        let at = index.get_cloned_str(key) ?? g.items.len()
+        if at == g.items.len() {
+            let item = Item { title: if app is .Some(a) { stem(a) } else { c.owner.clone() }, detail: "La app la vuelve a crear" }
+            if app is .Some(a) { if one_of(a, s.open_apps) { item.warning = .Some("Está abierta: ciérrala para limpiarla"); item.locked = true } }
+            item.app = move app
+            g.items.push(move item)
+            let _ = index.put(move key, at)
+        }
+        if g.items[at].warning.is_none() && s.in_use.any(c.path, c.path) { g.items[at].warning = .Some("En uso ahora") }
+        g.items[at].bytes = g.items[at].bytes + c.bytes
+        g.items[at].paths.push(c.path.clone())
+    }
+    g
+}
+
+fn logs(s: Search, root: Node) -> Group {
+    let g = Group { title: "Registros", note: "Solo sirven para investigar fallos" }
+    let .Some(n) = root.find("Library/Logs") else { return g }
+    for l in n.children {
+        g.items.push(Item { title: l.name.clone(), detail: "Historial de lo que hizo la app", bytes: l.bytes, paths: ["${s.home}/Library/Logs/${l.name}"] })
+    }
+    g
+}
+
+fn list_names(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => [] }
+    for e in entries { names.push(e.name.clone()) }
+    names
+}
+
+fn file_size(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len } catch { std.sys.IoError { .. } => 0 }
+}
+
+fn cookies(s: Search) -> Group needs { std.sys.Fs, AppKit } {
+    let g = Group { title: "Cookies", note: "Guardan tus sesiones iniciadas" }
+    let ids = ["com.google.Chrome", "com.brave.Browser", "com.microsoft.edgemac", "org.mozilla.firefox", "com.apple.Safari"]
+    for b in 0..BROWSER_NAMES.len() {
+        let item = Item { title: BROWSER_NAMES[b].clone(), detail: "Cerrará tu sesión en todas las páginas y casi no libera espacio", suggested: false }
+        let folder = std.path.join(s.home, BROWSER_FOLDERS[b])
+        for profile in list_names(folder) {
+            for inner in ["$folder/$profile", "$folder/$profile/Network"] {
+                for file in COOKIE_FILES {
+                    if is_file("$inner/$file") { item.bytes = item.bytes + file_size("$inner/$file"); item.paths.push("$inner/$file") }
+                }
+            }
+        }
+        if item.paths.is_empty() { continue }
+        item.app = app_for(ids[b])
+        if item.app is .Some(a) { if one_of(a, s.open_apps) { item.warning = .Some("Está abierto: ciérralo para borrarlas"); item.locked = true } }
+        g.items.push(move item)
+    }
+    g
+}
+
+fn installers(s: Search) -> Group needs { std.sys.Fs } {
+    let g = Group { title: "Instaladores descargados", note: "Archivos .dmg y .pkg que quizá ya usaste" }
+    for folder in [s.home.clone(), "${s.home}/Downloads"] {
+        for name in list_names(folder) {
+            let low = name.lower()
+            if !(low.ends_with(".dmg") || low.ends_with(".pkg") || low.ends_with(".iso")) { continue }
+            g.items.push(Item { title: name.clone(), detail: "Va a la Papelera", bytes: file_size("$folder/$name"), action: .Trash, suggested: false, paths: ["$folder/$name"] })
+        }
+    }
+    g
+}
+
+fn trash_group(root: Node) -> Group {
+    let g = Group { title: "Papelera", note: "Sigue ocupando espacio hasta vaciarla" }
+    if root.find(".Trash") is .Some(n) {
+        if n.bytes > 0 { g.items.push(Item { title: "Papelera", detail: "Vaciarla no se puede deshacer", bytes: n.bytes, action: .EmptyTrash, suggested: false }) }
+    }
+    g
+}

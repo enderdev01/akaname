@@ -1,0 +1,275 @@
+namespace limpia_blood
+
+// La app completa sin ventana, siempre sobre una carpeta de prueba y nunca contra la personal.
+
+fn dated(home: str, path: str, bytes: u64, days: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    put_sized(home, path, bytes)?
+    let when = std.time.Timestamp { ns: std.sys.Clock.wall().ns - (days.to_i64() * 86400 + 60) * 1000000000 }
+    std.sys.Fs.set_times("$home/$path", .Omit, .At(when))?
+}
+
+fn put_project(home: str, name: str, days: u64, bytes: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for path in ["package.json", "package-lock.json", "src/index.ts"] { dated(home, "DEV/$name/$path", 10, days)? }
+    dated(home, "DEV/$name/node_modules/a/x.js", bytes, days)?
+    dated(home, "DEV/$name/.next/cache", 5000010, days)?
+}
+
+fn sample_home(home: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    put_project(home, "tienda", 200, 30000010)?
+    put_project(home, "panel", 45, 20000010)?
+    put_project(home, "activo", 1, 12000010)?
+    dated(home, "DEV/juego/nivel-日本語-con-un-nombre-larguisimo-que-no-cabe-en-ninguna-fila.fbx", 18000010, 5)?
+    dated(home, "Library/Caches/com.ejemplo.musica/x", 14000010, 0)?
+    dated(home, "Library/Logs/ejemplo.log", 3000010, 0)?
+    dated(home, "Documents/tesis/datos.csv", 9000010, 400)?
+    dated(home, "Downloads/instalador.dmg", 11000010, 3)?
+    dated(home, ".cache/modelos/x", 8000010, 0)?
+}
+
+fn app(home: str) -> State needs { std.sys.Fs, std.sys.Clock, Mac } {
+    State.new(home, false, [Disk { name: "Macintosh HD", mount: home.clone(), total: 494000000000, free: 15000000000 }], true, Scheme.new(true))
+}
+
+/// Hace todo lo pendiente en este mismo hilo.
+fn settle(mut s: State) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit, std.tasks.Tasks } {
+    let p = Progress.new()
+    let stop = std.sync.Atomic.new(false)
+    while !s.jobs.is_empty() {
+        let jobs = std.mem.take(mut s.jobs)
+        for job in move jobs {
+            let events: Vec<Event> = []
+            run_job(move job, p, stop) { move e => events.push(move e) }
+            for e in move events { s.receive(move e) }
+        }
+    }
+}
+
+fn tap(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit, std.tasks.Tasks } {
+    s.apply(move msg)
+    settle(mut s)
+}
+
+/// Punto cerca del título: el centro suele taparlo otra carpeta más profunda.
+fn spot(s: State, path: str) -> (f32, f32) fails { std.NotFound } {
+    let .Some(i) = tile_of(s.map.tiles, path) else { fail std.NotFound {} }
+    (s.map.tiles[i].rect.x + 12.0, s.map.tiles[i].rect.y + 8.0)
+}
+
+/// Pulsa la opción del menú que empieza así.
+fn choose(mut s: State, label: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit, std.tasks.Tasks } fails { std.NotFound } {
+    let .Some(menu) = s.menu.take() else { fail std.NotFound {} }
+    for e in move menu.entries {
+        if !e.label.starts_with(label) { continue }
+        let .Some(msg) = e.msg else { fail std.NotFound {} }
+        tap(mut s, msg)
+        return
+    }
+    fail std.NotFound {}
+}
+
+fn selected(s: State) -> str {
+    let names: Vec<str> = []
+    for g in s.findings.dev { if g.title == "node_modules" { for i in g.items { if i.selected { names.push(i.title.clone()) } } } }
+    std.text.join(names, ",")
+}
+
+test "se recorre el mapa y se limpia un proyecto con el menú" {
+    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = std.sys.Fs.resolve(dir.path())?
+        sample_home(home)?
+        let s = app(home)
+        settle(mut s)
+        let (x, y) = spot(s, "$home/DEV")?
+        tap(mut s, .MapClick { x, y })
+        std.r#test.assert_eq("abre", s.explore.path, "$home/DEV")
+        let (x, y) = spot(s, "$home/DEV/tienda")?
+        tap(mut s, .MapMenu { x, y, at_x: 0.0, at_y: 0.0 })
+        choose(mut s, "Limpiar lo regenerable de adentro (35.0 MB)")?
+        assert exists("$home/DEV/tienda/node_modules")
+        tap(mut s, .Accept)
+        assert !exists("$home/DEV/tienda/node_modules") && !exists("$home/DEV/tienda/.next")
+        assert exists("$home/DEV/tienda/src/index.ts") && exists("$home/DEV/panel/node_modules")
+        assert s.work.is_none() && s.notice.is_some()
+        assert s.node("$home/DEV/tienda/node_modules").is_none()
+    }
+}
+
+test "desarrollo limpia por tipo y respeta el plazo" {
+    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = std.sys.Fs.resolve(dir.path())?
+        sample_home(home)?
+        let s = app(home)
+        settle(mut s)
+        tap(mut s, .Show { screen: .Dev })
+        std.r#test.assert_eq("dos meses", selected(s), "tienda")
+        tap(mut s, .Idle { days: 30u32 })
+        std.r#test.assert_eq("un mes", selected(s), "tienda,panel")
+        tap(mut s, .AskSelected { dev: true })
+        assert s.ask.is_some()
+        tap(mut s, .Cancel)
+        tap(mut s, .Accept)
+        assert exists("$home/DEV/tienda/node_modules")
+        tap(mut s, .AskSelected { dev: true })
+        tap(mut s, .Accept)
+        assert !exists("$home/DEV/tienda/node_modules") && !exists("$home/DEV/panel/node_modules")
+        assert exists("$home/DEV/activo/node_modules") && exists("$home/DEV/panel/src/index.ts")
+    }
+}
+
+test "el trackpad y el teclado recorren el historial" {
+    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = std.sys.Fs.resolve(dir.path())?
+        sample_home(home)?
+        let s = app(home)
+        settle(mut s)
+        tap(mut s, .Open { path: "$home/DEV" })
+        tap(mut s, .Open { path: "$home/DEV/tienda" })
+        tap(mut s, .Swipe { dx: 40.0, dy: 1.0, time_ns: 1000000000 })
+        std.r#test.assert_eq("corto", s.explore.path, "$home/DEV/tienda")
+        tap(mut s, .Swipe { dx: 160.0, dy: 1.0, time_ns: 2000000000 })
+        tap(mut s, .Swipe { dx: 160.0, dy: 1.0, time_ns: 2100000000 })
+        std.r#test.assert_eq("atrás, una sola vez", s.explore.path, "$home/DEV")
+        tap(mut s, .Swipe { dx: -160.0, dy: 1.0, time_ns: 3000000000 })
+        std.r#test.assert_eq("adelante", s.explore.path, "$home/DEV/tienda")
+        tap(mut s, .Up)
+        std.r#test.assert_eq("arriba", s.explore.path, "$home/DEV")
+        tap(mut s, .Back)
+        std.r#test.assert_eq("atrás", s.explore.path, "$home/DEV/tienda")
+    }
+}
+
+test "al reabrir pronto vale el análisis guardado, salvo que se haya limpiado" {
+    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = std.sys.Fs.resolve(dir.path())?
+        let files = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move files) ?? () }
+        let file = "${files.path()}/disco.bin"
+        sample_home(home)?
+        let s = app(home)
+        s.jobs.clear()
+        for (step, name, seen) in [(1u64, "nuevo", false), (2u64, "otro", true)] {
+            // Primero se guarda; luego se reabre con una carpeta más.
+            for _i in 0..2u64 {
+                s.disks[0] = DiskState { disk: s.disks[0].disk.clone(), saved: .Some(file.clone()) }
+                s.scan()
+                settle(mut s)
+                if _i == 0 {
+                    dated(home, "DEV/$name/x", 5000010, 0)?
+                    if step == 2 { s.ask = .Some(Question { title: "", button: "", lines: [], items: [] }); tap(mut s, .Accept) }
+                }
+            }
+            std.r#test.assert_eq(name, s.node("$home/DEV/$name").is_some(), seen)
+        }
+    }
+}
+
+test "lo protegido no se puede mandar a la Papelera" {
+    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = std.sys.Fs.resolve(dir.path())?
+        sample_home(home)?
+        let s = app(home)
+        settle(mut s)
+        let (x, y) = spot(s, "$home/Downloads")?
+        tap(mut s, .MapMenu { x, y, at_x: 0.0, at_y: 0.0 })
+        let .Some(menu) = s.menu else { fail std.NotFound {} }
+        std.r#test.assert_eq("motivo", menu.note, "macOS la necesita. Entra y elige qué borrar")
+        assert menu.entries[menu.entries.len() - 1].msg.is_none()
+    }
+}
+
+/// Una copia a medias: `DEV` abierta, con solo `tienda` medida.
+fn half(home: str, bytes: u64) -> Node {
+    let web = Node { name: "tienda", bytes, files: 3u32, is_dir: true }
+    let dev = Node { name: "DEV", bytes, files: 3u32, is_dir: true, partial: true, children: [move web] }
+    let docs = Node { name: "Documents", bytes: 9000000, files: 1u32, is_dir: true }
+    Node { name: home.clone(), bytes: bytes + 9000000, files: 4u32, is_dir: true, partial: true, children: [move dev, move docs] }
+}
+
+test "mientras mide se puede mirar, pero no limpiar lo que va a medias" {
+    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = std.sys.Fs.resolve(dir.path())?
+        sample_home(home)?
+        let s = app(home)
+        let scan = std.mem.take(mut s.jobs)
+        s.receive(.Partial { mount: home.clone(), tree: half(home, 5000000), findings: .None })
+        let .Some(docs) = tile_of(s.map.tiles, "$home/Documents") else { fail std.NotFound {} }
+        let (hue, place) = (s.map.tiles[docs].hue, s.map.tiles[docs].rect)
+        assert !s.disks[0].searched
+
+        // DEV adelanta a Documentos: los colores se quedan y el cuadro sale de donde estaba.
+        s.receive(.Partial { mount: home.clone(), tree: half(home, 40000000), findings: .None })
+        let .Some(now) = tile_of(s.map.tiles, "$home/Documents") else { fail std.NotFound {} }
+        assert s.map.tiles[now].hue == hue
+        assert s.map.tiles[now].rect != place
+        // Cambiaron de orden: aparecen colocados. Si crece sin adelantar a nadie, se desliza.
+        assert s.map.tiles[now].from == s.map.tiles[now].rect
+        let settled = s.map.tiles[now].rect
+        s.receive(.Partial { mount: home.clone(), tree: half(home, 44000000), findings: .None })
+        let .Some(later) = tile_of(s.map.tiles, "$home/Documents") else { fail std.NotFound {} }
+        assert s.map.tiles[later].from == settled && s.map.tiles[later].rect != settled
+        let .Some(inner) = tile_of(s.map.tiles, "$home/DEV/tienda") else { fail std.NotFound {} }
+        assert s.map.tiles[inner].from != s.map.tiles[inner].rect
+
+        let (x, y) = spot(s, "$home/DEV")?
+        s.apply(.MapMenu { x, y, at_x: 0.0, at_y: 0.0 })
+        let .Some(menu) = s.menu else { fail std.NotFound {} }
+        std.r#test.assert_eq("motivo", menu.note, "Aún la estoy midiendo")
+        for e in menu.entries { assert !(e.msg is .Some(.Ask { .. })) }
+
+        // La lista enseña todo lo que hay y dice lo que falta.
+        tap(mut s, .Open { path: "$home/DEV" })
+        let .Some(rows) = s.explore.rows else { fail std.NotFound {} }
+        assert rows.len() == 4 && rows[0].name == "tienda" && rows[3].partial
+        // Con el ratón encima, las filas no se mueven.
+        s.explore.hovered = .Some(0)
+        let tree = half(home, 40000000)
+        tree.children[0].children.push(Node { name: "panel", bytes: 90000000, files: 1u32, is_dir: true })
+        s.receive(.Partial { mount: home.clone(), tree: tree.clone(), findings: .None })
+        let .Some(same) = s.explore.rows else { fail std.NotFound {} }
+        assert same[0].name == "tienda"
+        s.explore.hovered = .None
+        s.receive(.Partial { mount: home.clone(), tree, findings: .None })
+        let .Some(sorted) = s.explore.rows else { fail std.NotFound {} }
+        assert sorted[0].name == "panel" && sorted[0].bytes == 90000000
+
+        s.jobs = move scan
+        settle(mut s)
+        assert !s.disks[0].partial && s.disks[0].searched && !s.disks[0].scanning
+        std.r#test.assert_eq("sigue ahí", s.explore.path, "$home/DEV")
+        let .Some(last) = s.explore.rows else { fail std.NotFound {} }
+        for r in last { assert !r.partial && r.bytes > 0 }
+    }
+}
+
+test "el avance sigue al reloj y nunca retrocede" {
+    provide { std.sys.Host, std.os.Libc, Mac } {
+        let s = State.new("/x", false, [Disk { name: "Disco", mount: "/", total: 0, free: 0, items: 9806854 }], true, Scheme.new(true))
+        let start = s.scan_start
+        // Medido en un disco real de 80 s: segundos, archivos, carpetas.
+        let last: f32 = 0.0
+        for (at, files, folders) in [(11u64, 2052363u64, 254906u64), (28u64, 4634368u64, 924034u64), (50u64, 5693653u64, 1848069u64), (66u64, 6488116u64, 2549061u64), (78u64, 6620527u64, 3027010u64)] {
+            s.now = start + at
+            s.follow(1, files, folders)
+            assert s.share > last && s.share < 1.0
+            let real = at.to_f32() / 80.0
+            assert (s.share - real).abs() < 0.1
+            last = s.share
+        }
+        let .Some(left) = s.left else { assert false; return }
+        assert left <= 5
+        s.follow(1, 100, 100)
+        assert s.share == last
+    }
+}

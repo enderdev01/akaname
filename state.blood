@@ -1,0 +1,358 @@
+namespace limpia_blood
+
+// Estado de la ventana. Dibujar solo lee; todo cambio entra por `update`, y lo lento sale como `Job` hacia otro hilo.
+
+/// El nombre de la app: `build.sh` también lo lee de aquí.
+pub const NAME: str = "Akaname"
+pub const APP_ID: str = "dev.onilabs.akaname"
+
+@derive(Copy, Eq, Show)
+pub enum Access { Disk, Apps }
+
+@derive(Copy, Eq, Show)
+pub enum Screen { Home, Explore, Dev, Junk, Resources }
+
+@derive(Copy, Eq, Show)
+pub enum Filter { All, Open, Background }
+
+@derive(Copy, Eq, Show)
+pub enum Sort { Now, Memory, Total }
+
+pub enum Msg {
+    Show { screen: Screen }
+    Open { path: str }
+    Back
+    Forward
+    Up
+    Reveal { path: str }
+    Copy { path: str }
+    Ask { items: Vec<Item> }
+    Uninstall { path: str }
+    ToggleData
+    AskSelected { dev: bool }
+    Accept
+    Cancel
+    PickDisk { index: u64 }
+    Scan
+    GiveAccess
+    GiveAppAccess
+    /// Mira si el permiso ya llegó mientras el panel está a la vista.
+    Watch
+    /// Cierra la bienvenida.
+    Start
+    Quit { pid: i32 }
+    Stop
+    CloseNotice
+    Expire { id: u64 }
+    Idle { days: u32 }
+    ToggleItem { dev: bool, group: u64, item: u64 }
+    ToggleGroup { dev: bool, group: u64 }
+    Fold { title: str }
+    PickFilter { filter: Filter }
+    PickSort { sort: Sort }
+    /// Otro hilo dejó algo en el canal.
+    Wake
+    Tick
+    Measure
+    Resized { w: f32, h: f32, focused: bool }
+    MapMove { x: f32, y: f32 }
+    MapLeave
+    MapClick { x: f32, y: f32 }
+    /// Punto dentro del mapa y dentro de la ventana.
+    MapMenu { x: f32, y: f32, at_x: f32, at_y: f32 }
+    Swipe { dx: f32, dy: f32, time_ns: u64 }
+    RowHover { index: Option<u64> }
+    RowMenu { index: u64, x: f32, y: f32 }
+    ItemMenu { dev: bool, group: u64, item: u64, x: f32, y: f32 }
+    AppMenu { path: str, x: f32, y: f32 }
+    CloseMenu
+}
+
+pub enum Job {
+    Scan { mount: str, home: str, real: bool, first: bool, saved: Option<str>, full_access: bool }
+    List { path: str, known: Option<Node>, measuring: bool }
+    Clean { items: Vec<Item>, home: str }
+    Inspect { path: str, home: str }
+    Measure { previous: Option<Sample> }
+    Reveal { path: str }
+    OpenUrl { url: str }
+    Quit { pid: i32 }
+    StopCleaning
+}
+
+pub struct Outcome { item: Item, error: Option<str> }
+
+pub enum Event {
+    /// `at` es cuándo se midió; sin él es el árbol guardado, para mostrar algo mientras se vuelve a medir.
+    Scanned { mount: str, tree: Node, findings: Option<Findings>, denied: u64, at: Option<u64> }
+    /// Lo medido hasta ahora. `findings` llega una vez, cuando la carpeta personal ya está entera.
+    Partial { mount: str, tree: Node, findings: Option<Findings> }
+    Listed { path: str, rows: Vec<Node>, small: Option<Node> }
+    /// Lo que se quitaría con una app, o por qué no se puede.
+    Inspected { item: Item, problem: Option<str> }
+    Cleaning { done: u64, title: str }
+    Cleaned { outcomes: Vec<Outcome>, freed: u64 }
+    Measured { sample: Sample, apps: Vec<AppUse>, ram: u64, swap: u64 }
+}
+
+pub struct DiskState {
+    disk: Disk,
+    /// Vacío hasta que `measured`. Sin `Option`: Blood no deja prestar lo que hay dentro a través de otra función.
+    tree: Node = Node {},
+    measured: bool = false,
+    /// Lo que hay en `tree` todavía crece.
+    partial: bool = false,
+    /// Ya se buscó qué limpiar.
+    searched: bool = false,
+    scanning: bool = false,
+    denied: u64 = 0,
+    scanned: u64 = 0,
+    /// Dónde se guarda su análisis. Solo el disco de arranque.
+    saved: Option<str> = .None,
+}
+
+pub struct Explore {
+    path: str,
+    rows: Option<Vec<Node>> = .None,
+    /// Detalle de una carpeta pequeña, que el análisis no guarda.
+    small: Option<Node> = .None,
+    hovered: Option<u64> = .None,
+    back: Vec<str> = [],
+    forward: Vec<str> = [],
+}
+
+/// Cuadros ya colocados, en puntos desde la esquina del mapa.
+pub struct MapView {
+    tiles: Vec<Tile> = [],
+    hovered: Option<u64> = .None,
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    /// Sube con cada cambio de carpeta: al empezar, el rectángulo `from` se ve donde está `to`.
+    zoom: u32 = 0u32,
+    from: ui.Rect = ui.Rect.zero(),
+    to: ui.Rect = ui.Rect.zero(),
+    /// Sube cuando llegan medidas nuevas: cada cuadro va de donde estaba a su sitio.
+    flow: u32 = 0u32,
+}
+
+/// El color que ya tiene una carpeta, para que no cambie mientras crece.
+pub struct Tint { key: str, hue: u8 }
+
+pub struct MenuEntry { label: str, msg: Option<Msg> }
+
+pub struct Menu { x: f32, y: f32, title: str = "", entries: Vec<MenuEntry> = [], note: str = "" }
+
+/// Una línea de lo que se va a borrar.
+pub struct Row { label: str, bytes: u64 }
+
+pub struct Question {
+    title: str, button: str, lines: Vec<str>, items: Vec<Item>,
+    rows: Vec<Row> = [],
+    /// Al desinstalar: si también se van sus datos. Sin valor, no hay nada que elegir.
+    data: Option<bool> = .None,
+}
+
+pub struct Work { done: u64, total: u64, title: str }
+
+pub struct Notice { id: u64, text: str, errors: Vec<str> }
+
+pub struct State {
+    home: str,
+    real: bool,
+    full_access: bool,
+    look: Scheme,
+    /// Primera vez que se abre: explica los permisos antes de medir nada.
+    welcome: bool = false,
+    screen: Screen = .Home,
+    w: f32 = 1180.0,
+    h: f32 = 780.0,
+    focused: bool = true,
+    /// Segundos desde 1970, al último evento.
+    now: u64 = 0,
+    cores: u64 = 1,
+    disks: Vec<DiskState>,
+    current: u64 = 0,
+    scan_bytes: u64 = 0,
+    scan_files: u64 = 0,
+    /// Avance del análisis, de 0 a 1, y segundos que faltan.
+    share: f32 = 0.0,
+    left: Option<u64> = .None,
+    scan_start: u64 = 0,
+    idle_days: u32 = 60u32,
+    findings: Findings = Findings {},
+    open_groups: Vec<str> = ["Cachés de apps"],
+    explore: Explore,
+    map: MapView = MapView {},
+    home_tints: Vec<Tint> = [],
+    /// De la carpeta `tinted`.
+    folder_tints: Vec<Tint> = [],
+    tinted: str = "",
+    swipe: f32 = 0.0,
+    swipe_at: u64 = 0,
+    menu: Option<Menu> = .None,
+    ask: Option<Question> = .None,
+    work: Option<Work> = .None,
+    notice: Option<Notice> = .None,
+    notices: u64 = 0,
+    /// Borrado mientras un análisis seguía en marcha: ese resultado aún lo trae.
+    forgotten: Vec<str> = [],
+    sample: Option<Sample> = .None,
+    apps: Vec<AppUse> = [],
+    measuring: bool = false,
+    ram: u64 = 0,
+    swap: u64 = 0,
+    filter: Filter = .All,
+    sort: Sort = .Now,
+    /// Último aviso al que ya se le puso hora de irse.
+    told: u64 = 0,
+    clipboard: Option<str> = .None,
+    /// Permiso que se está dando ahora, con el panel junto a Ajustes.
+    granting: Option<Access> = .None,
+    /// macOS no dejó quitar una app: el aviso ofrece el permiso de Gestión de apps.
+    apps_denied: bool = false,
+    /// Cuándo se abrió la ventana, para la animación de la bienvenida.
+    born: u64 = 0,
+    /// «Reducir movimiento» de macOS.
+    still: bool = false,
+    /// Tareas en otros hilos sin terminar.
+    waiting: u64 = 0,
+    jobs: Vec<Job> = [],
+}
+
+pub fn State.new(home: str, real: bool, move disks: Vec<Disk>, full_access: bool, look: Scheme) -> State needs { std.sys.Fs, std.sys.Clock } {
+    let s = State { home: home.clone(), real, full_access, look, disks: [], explore: Explore { path: home.clone() }, now: seconds_now() }
+    let saved = "$home/Library/Caches/$APP_ID/disco.bin"
+    for d in move disks {
+        let file: Option<str> = if real && d.mount == "/" { .Some(saved.clone()) } else { .None }
+        s.disks.push(DiskState { disk: move d, saved: file })
+    }
+    s.welcome = real && !exists(greeted(home))
+    if !s.welcome { s.scan() }
+    s
+}
+
+/// Existe cuando ya se vio la bienvenida.
+fn greeted(home: str) -> str { "$home/Library/Application Support/$APP_ID/bienvenida" }
+
+pub fn State.mount(s: State) -> str { s.disks[s.current].disk.mount.clone() }
+
+/// Lo medido de una carpeta.
+pub fn State.node(s: State, path: str) -> Option<view Node> from { s } {
+    let .Some(rel) = relative_to(path, s.disks[s.current].disk.mount) else { return .None }
+    if s.disks[s.current].measured { s.disks[s.current].tree.find(rel) } else { .None }
+}
+
+/// La carpeta que se explora: con su detalle si es pequeña.
+pub fn State.shown(s: State) -> Option<view Node> from { s } {
+    if s.explore.small is .Some(n) { return .Some(n) }
+    s.node(s.explore.path)
+}
+
+pub fn State.groups(s: State, dev: bool) -> [Group] from { s } { if dev { s.findings.dev } else { s.findings.junk } }
+
+/// Lo que se usa del disco y el análisis no pudo ver.
+pub fn State.missing(s: State) -> u64 {
+    let d = s.disks[s.current].disk
+    if !s.real || d.mount != "/" || s.disks[s.current].partial { return 0 }
+    let used = d.total - std.num.min(d.free, d.total)
+    used - std.num.min(s.disks[s.current].tree.bytes, used)
+}
+
+pub fn State.needs_access(s: State) -> bool { !s.full_access && s.disks[s.current].denied > 0 && s.missing() > 5000000000 }
+
+fn State.scan(mut s: State) {
+    let at = s.current
+    if s.disks[at].scanning { return }
+    s.disks[at].scanning = true
+    s.scan_bytes = 0
+    s.scan_files = 0
+    s.share = 0.0
+    s.left = .None
+    s.scan_start = s.now
+    s.forgotten.clear()
+    s.jobs.push(.Scan {
+        mount: s.disks[at].disk.mount.clone(), home: s.home.clone(), real: s.real, first: !s.disks[at].measured,
+        saved: s.disks[at].saved.clone(), full_access: s.full_access,
+    })
+}
+
+/// Cuánto va y cuánto falta. El reloj sigue a las carpetas leídas; los bytes llegan casi todos al principio.
+pub fn State.follow(mut s: State, bytes: u64, files: u64, folders: u64) {
+    s.scan_bytes = bytes
+    s.scan_files = files
+    let all = s.disks[s.current].disk.items
+    if !s.disks[s.current].scanning || all == 0 || folders == 0 { return }
+    // De lo que falta no se sabe qué parte son carpetas: se supone un 40 %, y pesa menos cuanto menos queda.
+    let rest = (all - std.num.min(files + folders, all)).to_f32() * 0.4
+    let share = std.num.min(folders.to_f32() / (folders.to_f32() + rest), 0.99)
+    // Nunca retrocede.
+    s.share = std.num.max(s.share, share)
+    let spent = s.now - std.num.min(s.scan_start, s.now)
+    // Antes de eso el cálculo exagera.
+    if spent >= 3 && s.share >= 0.12 { s.left = .Some((spent.to_f32() * (1.0 - s.share) / s.share).to_u64()) }
+}
+
+// ---- Medidas de la ventana, compartidas entre el dibujo y el ratón
+
+const SIDEBAR: f32 = 212.0
+const CARD: f32 = 92.0
+const GAP: f32 = 12.0
+
+pub fn State.content_w(s: State) -> f32 { s.w - SIDEBAR - 40.0 }
+
+pub fn State.status_h(s: State) -> f32 {
+    if s.work.is_some() { return 54.0 }
+    if s.notice is .Some(n) { return if n.errors.is_empty() { 52.0 } else { 74.0 + std.num.min(n.errors.len(), 5).to_f32() * 18.0 } }
+    0.0
+}
+
+pub fn State.columns(s: State) -> u64 {
+    let cards = s.disks.len() + 2
+    if s.content_w() / cards.to_f32() > 210.0 { cards } else { std.num.min(cards, 3) }
+}
+
+pub fn State.list_w(s: State) -> f32 { std.num.max(std.num.min(s.content_w() * 0.36, 400.0), 280.0) }
+
+/// Tamaño del mapa en la pantalla actual.
+pub fn State.map_size(s: State) -> (f32, f32) {
+    let h = s.h - s.status_h() - 36.0
+    if s.screen == Screen.Explore { return (std.num.max(s.content_w() - s.list_w() - 14.0, 1.0), std.num.max(h - 36.0, 1.0)) }
+    let (cards, columns) = (s.disks.len() + 2, s.columns())
+    let rows = ((cards + columns - 1) / columns).to_f32()
+    let banner: f32 = if s.needs_access() { 46.0 + GAP } else { 0.0 }
+    (std.num.max(s.content_w(), 1.0), std.num.max(h - rows * (CARD + GAP) - banner - 20.0 - GAP, 1.0))
+}
+
+/// Vuelve a colocar los cuadros de la pantalla actual.
+pub fn State.place(mut s: State) {
+    let (w, h) = s.map_size()
+    let area = ui.Rect.new(0.0, 0.0, w, h)
+    let blocks: Vec<Block> = []
+    if s.screen == Screen.Home {
+        if s.disks[s.current].measured { blocks = home_blocks(s.disks[s.current].tree, s.disks[s.current].disk.mount, s.home, s.missing()) }
+        keep_tints(mut blocks, mut s.home_tints)
+    } else if s.screen == Screen.Explore {
+        if s.shown() is .Some(node) { blocks = folder_blocks(node, s.explore.path) }
+        if s.tinted != s.explore.path { s.tinted = s.explore.path.clone(); s.folder_tints.clear() }
+        keep_tints(mut blocks, mut s.folder_tints)
+    }
+    s.map.tiles = layout(move blocks, area)
+    s.map.hovered = .None
+}
+
+/// Coloca lo recién medido con suavidad, y el ratón sigue señalando lo que tiene debajo.
+pub fn State.grow(mut s: State) {
+    let pointed = s.map.hovered.is_some()
+    let before: Map<str, ui.Rect> = Map.new()
+    for t in s.map.tiles { let _ = before.put((t.path ?? t.label).clone(), t.rect) }
+    s.place()
+    glide(mut s.map.tiles, before)
+    s.map.flow = s.map.flow + 1u32
+    if pointed { s.map.hovered = tile_at(s.map.tiles, s.map.x, s.map.y) }
+}
+
+pub fn MapView.start(mut m: MapView, from: ui.Rect, to: ui.Rect) {
+    m.from = from
+    m.to = to
+    m.zoom = m.zoom + 1u32
+}

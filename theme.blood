@@ -1,0 +1,85 @@
+namespace limpia_blood
+
+// Grises casi negros (o casi blancos). El color solo dice de qué carpeta es cada cosa; las barras llevan luces RGB.
+
+@derive(Copy)
+pub struct Scheme {
+    dark: bool,
+    /// Avisos: ámbar.
+    warning: ui.Color,
+    /// Relleno del botón principal, con `on_action` encima.
+    action: ui.Color,
+    on_action: ui.Color,
+    /// Fila elegida.
+    selected: ui.Color,
+    surface: ui.Color,
+    card: ui.Color,
+    dialog: ui.Color,
+    track: ui.Color,
+    text: ui.Color,
+    muted: ui.Color,
+    outline: ui.Color,
+    scrim: ui.Color,
+    hairline: ui.Color,
+}
+
+pub fn Scheme.new(dark: bool) -> Scheme {
+    Scheme {
+        dark,
+        warning: pick(dark, 0xe0b060u32, 0x855800u32),
+        action: pick(dark, 0xededeeu32, 0x171718u32),
+        on_action: pick(dark, 0x0a0a0bu32, 0xffffffu32),
+        selected: pick(dark, 0x1d1d1fu32, 0xe9e9eau32),
+        surface: pick(dark, 0x080809u32, 0xfafafau32),
+        card: pick(dark, 0x0f0f10u32, 0xffffffu32),
+        dialog: pick(dark, 0x151516u32, 0xffffffu32),
+        track: pick(dark, 0x1f1f21u32, 0xe4e4e6u32),
+        text: pick(dark, 0xededeeu32, 0x171718u32),
+        muted: pick(dark, 0x929296u32, 0x66666au32),
+        outline: pick(dark, 0x5c5c60u32, 0x98989cu32),
+        scrim: ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.6 } else { 0.3 }),
+        hairline: pick(dark, 0x222224u32, 0xe0e0e2u32),
+    }
+}
+
+fn pick(dark: bool, night: u32, day: u32) -> ui.Color { ui.Color.from_rgb(if dark { night } else { day }, 1.0) }
+
+/// Un matiz por carpeta, apagados y de fuerza parecida.
+const HUES_NIGHT: [u32; 8] = [0x6da2deu32, 0xd8a761u32, 0x2da79bu32, 0xb992d6u32, 0x98bb73u32, 0xc67a9eu32, 0x55bddcu32, 0xa19341u32]
+const HUES_DAY: [u32; 8] = [0x4c89ccu32, 0xc38c37u32, 0x009084u32, 0xa276c2u32, 0x7da451u32, 0xb15d87u32, 0x0ea6c8u32, 0x8b7b02u32]
+
+/// Color de una carpeta; sin matiz es gris, para lo que es de macOS.
+pub fn Scheme.hue(s: Scheme, slot: Option<u8>) -> ui.Color {
+    let .Some(i) = slot else { return s.outline }
+    ui.Color.from_rgb(if s.dark { HUES_NIGHT[i.to_u64() % 8] } else { HUES_DAY[i.to_u64() % 8] }, 1.0)
+}
+
+/// Fondo de un cuadro del mapa: el color dice de qué carpeta es y la fuerza, a qué nivel está.
+pub fn Scheme.tile(s: Scheme, slot: Option<u8>, depth: u64, open: bool) -> ui.Color {
+    let level = std.num.min(depth, 2).to_f32()
+    over(s.surface, s.hue(slot), if open { 0.10 + 0.11 * level } else { 0.32 + 0.08 * level })
+}
+
+/// Luces de la tira RGB, en círculo: la última vuelve a la primera.
+const LIGHTS: [u32; 6] = [0xff4d6du32, 0xffa531u32, 0x3ddc84u32, 0x22c8e6u32, 0x4d7dffu32, 0xb45cffu32]
+
+/// Color de la tira en `at`; cada vuelta completa mide 1.
+pub fn light(at: f32) -> ui.Color {
+    let x = (at - std.f32.floor(at)) * 6.0
+    let i = std.num.min(x.to_u64(), 5)
+    ui.Color.over_srgb(ui.Color.from_rgb(LIGHTS[i], 1.0), ui.Color.from_rgb(LIGHTS[(i + 1) % 6], 1.0), x - i.to_f32())
+}
+
+/// Blanco o negro, el que mejor se lea encima. Siempre supera 4.5:1.
+pub fn ink(fill: ui.Color) -> ui.Color {
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let black = ui.Color.from_rgb(0u32, 1.0)
+    if contrast(fill, white) > contrast(fill, black) { white } else { black }
+}
+
+/// Contraste WCAG entre dos colores opacos.
+fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let x = 0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b
+    let y = 0.2126 * b.r + 0.7152 * b.g + 0.0722 * b.b
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}

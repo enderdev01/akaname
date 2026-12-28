@@ -1,0 +1,834 @@
+namespace limpia_blood
+
+// Lo que se ve. Solo lee el estado; cada acción sale como mensaje.
+
+const REGULAR: u8 = ui.FACE_REGULAR
+const MEDIUM: u8 = ui.FACE_MEDIUM
+const SEMIBOLD: u8 = ui.FACE_SEMIBOLD
+/// Para cifras: alinean y se distinguen de los nombres.
+const MONO: u8 = ui.FACE_MONO
+/// shortcut: 400 filas como mucho; con listas más largas haría falta una lista virtual.
+const MAX_ROWS: u64 = 400
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(s.look.surface) })
+    v.stack("app", ui.Box { style: bg, ..fixed(s.w, s.h) }) { mut v =>
+        if s.welcome { welcome(mut v, s) } else { v.row("todo", ui.Box { h: .Fill }) { mut v =>
+            sidebar(mut v, s)
+            v.col("derecha", ui.Box { h: .Fill }) { mut v =>
+                v.col("pantalla", ui.Box { h: .Fill, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+                    if s.screen == Screen.Resources { resources(mut v, s) }
+                    else if s.screen == Screen.Home { home(mut v, s) }
+                    else if s.screen == Screen.Explore { explore(mut v, s) }
+                    else { groups(mut v, s, s.screen == Screen.Dev) }
+                }
+                status(mut v, s)
+            }
+        } }
+        if s.menu is .Some(m) { menu(mut v, s, m) }
+        else if s.ask.is_none() { tooltip(mut v, s) }
+        if s.ask is .Some(q) { dialog(mut v, s, q) }
+    }
+    v.key(.Char { ch: 91u32 }, ui.Mods { cmd: true }, .Back)
+    v.key(.Char { ch: 93u32 }, ui.Mods { cmd: true }, .Forward)
+    v.key(.Up, ui.Mods { cmd: true }, .Up)
+    if !s.welcome { v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Scan) }
+}
+
+// ---- Barra lateral
+
+fn sidebar(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    v.stack("orilla", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill }) { mut v => v.col("lateral", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 16.0, top: 52.0, right: 16.0, bottom: 18.0 } }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(SIDEBAR - 1.0, 0.0, 1.0, s.h), fill: l.hairline })
+        nav(mut v, s, .Home, "house", "Inicio", 0)
+        nav(mut v, s, .Explore, "square.split.2x1", "Explorar", 0)
+        nav(mut v, s, .Dev, "chevron.left.forwardslash.chevron.right", "Desarrollo", selected_bytes(s.findings.dev))
+        nav(mut v, s, .Junk, "trash", "Basura", selected_bytes(s.findings.junk))
+        nav(mut v, s, .Resources, "waveform.path.ecg", "Recursos", 0)
+        v.spacer("aire", .Fill, .Fill)
+        let d = s.disks[s.current]
+        if d.scanning {
+            // La única barra del análisis: porcentaje de verdad y cuánto queda.
+            let percent = "${(s.share * 100.0).to_u64()} %"
+            v.stack("estado", fixed(NAV, 20.0)) { mut v =>
+                write(mut v, if d.measured && !d.partial { "Actualizando" } else if d.searched { "Midiendo el resto" } else { "Midiendo" }, 2.0, 0.0, NAV - 48.0, 12.0, MEDIUM, l.text, LEFT)
+                write(mut v, percent, NAV - 2.0, 0.0, 46.0, 12.0, MONO, l.text, RIGHT)
+            }
+            // Los colores corren al ritmo de los archivos leídos: quietos, no avanza.
+            meter(mut v, s, "avance", NAV, 20.0, s.share, s.scan_files.to_f32() / 400000.0)
+            v.stack("queda", fixed(NAV, 20.0)) { mut v => write(mut v, time_left(s), 2.0, 5.0, NAV - 4.0, 11.0, REGULAR, l.muted, LEFT) }
+        } else {
+            let minutes = (s.now - std.num.min(d.scanned, s.now)) / 60
+            v.stack("estado", fixed(NAV, 20.0)) { mut v =>
+                write(mut v, if minutes == 0 { "Analizado ahora" } else { "Analizado hace $minutes min" }, 0.0, 0.0, 190.0, 11.0, REGULAR, l.muted, LEFT)
+            }
+            button(mut v, s, "analizar", "Volver a analizar", false, true, .Scan)
+        }
+    } }
+}
+
+const NAV: f32 = SIDEBAR - 32.0
+
+/// Lo que falta, redondeado: una cuenta exacta que salta no ayuda.
+fn time_left(s: State) -> str {
+    let .Some(left) = s.left else { return "Calculando cuánto falta" }
+    if left >= 90 { "Quedan unos ${(left + 30) / 60} minutos" }
+    else if left >= 40 { "Queda cerca de 1 minuto" }
+    else if left >= 12 { "Queda menos de 1 minuto" }
+    else { "Quedan unos segundos" }
+}
+
+fn nav(mut v: ui.View<Msg>, s: State, screen: Screen, symbol: str, label: str, bytes: u64) {
+    let l = s.look
+    let on = s.screen == screen
+    let style = row_style(mut v, s, l.surface, on, 8.0)
+    v.row(label, ui.Box { style, align: .Center, pad: ui.Insets.xy(9.0, 0.0), ..fixed(NAV, 32.0) }) { mut v =>
+        v.on_click(.Show { screen })
+        if on { v.describe(ui.SELECTED, "") }
+        write(mut v, label, 34.0, 7.5, 80.0, 13.0, MEDIUM, if on { l.text } else { l.muted }, LEFT)
+        if bytes > 0 { write(mut v, size(bytes), NAV - 9.0, 8.5, 64.0, 11.0, MONO, l.text, RIGHT) }
+        icon(mut v, "i", symbol, 15.0, if on { l.text } else { l.muted })
+        spoken(mut v, label)
+    }
+}
+
+// ---- Inicio
+
+/// Primera vez: quién es, el único permiso que necesita y a empezar.
+fn welcome(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    let w: f32 = 460.0
+    let age: f32 = if s.still { 60.0 } else { ((v.now_ns - std.num.min(s.born, v.now_ns)) / 1000000 % 3600000).to_f32() / 1000.0 }
+    // El texto y la tarjeta llegan después del personaje, en tres tiempos.
+    let title = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(28.0, SEMIBOLD) }, color: .Some(l.text), opacity: arrive(age, 0.25) })
+    let body = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(13.5, REGULAR) }, color: .Some(l.muted), opacity: arrive(age, 0.35) })
+    let late = v.style(ui.Style { opacity: arrive(age, 0.5), group_opacity: age < 1.0 })
+    v.col("bienvenida", ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h }, align: .Center, justify: .Center }) { mut v =>
+        v.stack("akaname", fixed(w, 190.0)) { mut v => creature(mut v, s, w, age, s.full_access) }
+        v.decorative()
+        gap_h(mut v, "a", 16.0)
+        v.text("titulo", if s.full_access { "Todo listo" } else { "Te damos la bienvenida a $NAME" }, title)
+        gap_h(mut v, "b", 8.0)
+        v.text_box("cuento", if s.full_access { "$NAME ya puede ver todo tu disco. Nada se borra sin preguntarte y nada sale de tu Mac." } else { "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este deja limpio tu Mac." }, .Fixed { pt: 380.0 }, .Hug, body)
+        gap_h(mut v, "c", 22.0)
+        v.col("pasos", ui.Box { style: late, w: .Fixed { pt: w }, align: .Center }) { mut v =>
+            permission(mut v, s, "disco", w, "internaldrive", "Acceso total al disco", if s.full_access { "Ya puede ver todas tus carpetas." } else { "Se abre Ajustes y arrastras el icono a la lista." }, s.full_access, .GiveAccess)
+            gap_h(mut v, "f", 20.0)
+            button(mut v, s, "empezar", if s.full_access { "Empezar" } else { "Empezar sin permiso" }, s.full_access, true, .Start)
+        }
+    }
+}
+
+/// Opacidad de algo que aparece en el segundo `from`. En doce pasos, para no crear un estilo por cuadro.
+fn arrive(age: f32, from: f32) -> f32 { std.f32.floor(ease_out((age - from) / 0.5) * 12.0) / 12.0 }
+
+/// Un permiso: para qué sirve y el botón que abre su sitio en Ajustes.
+fn permission(mut v: ui.View<Msg>, s: State, key: str, w: f32, symbol: str, title: str, why: str, granted: bool, move msg: Msg) {
+    let l = s.look
+    let style = card_style(mut v, s, false, false)
+    v.row(key, ui.Box { style, align: .Center, pad: ui.Insets.xy(16.0, 0.0), ..fixed(w, 60.0) }) { mut v =>
+        write(mut v, title, 50.0, 12.0, w - 200.0, 13.5, SEMIBOLD, l.text, LEFT)
+        write(mut v, why, 50.0, 31.5, w - 170.0, 12.0, REGULAR, l.muted, LEFT)
+        icon(mut v, "i", symbol, 18.0, l.text)
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        if granted {
+            v.stack("listo", fixed(76.0, 20.0)) { mut v => write(mut v, "Concedido", 76.0, 2.0, 76.0, 12.5, MEDIUM, l.text, RIGHT) }
+            gap_w(mut v, "g", 6.0)
+            icon(mut v, "ok", "checkmark.circle.fill", 15.0, light(0.36))
+        } else { button(mut v, s, "abrir", "Dar acceso", true, true, move msg) }
+    }
+}
+
+fn gap_w(mut v: ui.View<Msg>, key: str, w: f32) { v.spacer(key, .Fixed { pt: w }, .Fixed { pt: 1.0 }) }
+
+fn card(mut v: ui.View<Msg>, s: State, key: str, w: f32, title: str, value: str, detail: str, disk: Option<(u64, u64)>, picked: bool, msg: Option<Msg>) {
+    let l = s.look
+    let style = card_style(mut v, s, msg.is_some(), false)
+    v.col(key, ui.Box { style, ..fixed(w, CARD) }) { mut v =>
+        if msg is .Some(m) { v.on_click(m.clone()) }
+        if picked { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, CARD), radius: 12.0, fill: ui.Color.clear(), border_w: 1.0, border_color: l.text }) }
+        // Primero la cifra: el nombre y el detalle la acompañan en gris.
+        write(mut v, title, 14.0, 11.0, w - 28.0, 12.5, MEDIUM, l.muted, LEFT)
+        let fits = v.measure_text(value, font(20.0, SEMIBOLD)) <= w - 28.0
+        write(mut v, value, 14.0, if fits { 30.0 } else { 33.0 }, w - 28.0, if fits { 20.0 } else { 15.0 }, SEMIBOLD, l.text, LEFT)
+        if disk is .Some((free, total)) {
+            let used = (total - std.num.min(free, total)).to_f32() / std.num.max(total, 1).to_f32()
+            write(mut v, detail, w - 14.0, 12.0, w * 0.5, 11.0, MONO, l.muted, RIGHT)
+            led(mut v, s, ui.Rect.new(14.0, 70.0, w - 28.0, 3.0), used, 0.0, false)
+        } else { write(mut v, detail, 14.0, 63.0, w - 28.0, 12.0, REGULAR, l.muted, LEFT) }
+        spoken(mut v, "$title. $value. $detail")
+    }
+}
+
+fn home(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    let columns = s.columns()
+    let w = std.f32.floor((s.content_w() - GAP * (columns - 1).to_f32()) / columns.to_f32())
+    let cards = s.disks.len() + 2
+    let measured = s.disks[s.current].measured
+    let ready = s.disks[s.current].searched
+    let months = if s.idle_days == 60u32 { "2 meses" } else { "1 mes" }
+    let row: u64 = 0
+    while row * columns < cards {
+        v.row_at("tarjetas", row, ui.Box { gap: GAP }) { mut v =>
+            for i in row * columns..std.num.min((row + 1) * columns, cards) {
+                if i < s.disks.len() {
+                    let d = s.disks[i].disk
+                    card(mut v, s, "disco $i", w, d.name, "${size(d.free)} libres", if d.free < d.total / 10 { "casi lleno, ${size(d.total)}" } else { "de ${size(d.total)}" }, .Some((d.free, d.total)), s.disks.len() > 1 && i == s.current, .Some(.PickDisk { index: i }))
+                } else {
+                    let dev = i == s.disks.len()
+                    let bytes = selected_bytes(s.groups(dev))
+                    let value = if ready { "${size(bytes)} para limpiar" } else { "Calculando" }
+                    if dev { card(mut v, s, "desarrollo", w, "Desarrollo", value, "Proyectos sin tocar hace $months y cachés", .None, false, .Some(.Show { screen: .Dev })) }
+                    else { card(mut v, s, "basura", w, "Basura", value, "Cachés de apps y registros", .None, false, .Some(.Show { screen: .Junk })) }
+                }
+            }
+        }
+        gap_h(mut v, "salto $row", GAP)
+        row = row + 1
+    }
+    if !measured {
+        let (_, h) = s.map_size()
+        gap_h(mut v, "aire", h * 0.3)
+        v.stack("midiendo", fixed(s.content_w(), 60.0)) { mut v =>
+            write(mut v, "Midiendo tu disco", s.content_w() / 2.0, 0.0, 320.0, 16.0, SEMIBOLD, l.text, CENTER)
+            write(mut v, "${thousands(s.scan_files)} archivos, ${size(s.scan_bytes)}", s.content_w() / 2.0, 28.0, 320.0, 13.0, REGULAR, l.muted, CENTER)
+        }
+        return
+    }
+    if s.needs_access() {
+        let style = card_style(mut v, s, false, false)
+        v.row("aviso", ui.Box { style, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0), ..fixed(s.content_w(), 46.0) }) { mut v =>
+            write(mut v, "macOS no deja leer ${thousands(s.disks[s.current].denied)} carpetas. Con «Acceso total al disco» sabrás qué hay ahí.", 44.0, 14.0, s.content_w() - 170.0, 13.0, REGULAR, l.text, LEFT)
+            icon(mut v, "i", "exclamationmark.triangle", 18.0, l.warning)
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            button(mut v, s, "dar", "Dar acceso", false, true, .GiveAccess)
+        }
+        gap_h(mut v, "tras aviso", GAP)
+    }
+    if s.disks[s.current].partial { progress(mut v, s, ready) }
+    else { v.stack("titulo", fixed(s.content_w(), 20.0)) { mut v =>
+        write(mut v, "En qué se va el espacio", 0.0, 0.0, 300.0, 15.0, SEMIBOLD, l.text, LEFT)
+        if has_regenerable(s.map.tiles) { legend(mut v, s, s.content_w(), 2.0) }
+    } }
+    gap_h(mut v, "tras titulo", GAP)
+    map(mut v, s)
+}
+
+/// Mientras se mide, el título del mapa dice en qué paso va y qué se puede hacer ya. Cuánto falta lo dice la barra lateral.
+fn progress(mut v: ui.View<Msg>, s: State, ready: bool) {
+    let l = s.look
+    let w = s.content_w()
+    let steps = under(s.home, s.mount()) && s.home != s.mount()
+    let title = if ready { "Tu carpeta está lista" } else if steps { "Midiendo tu carpeta" } else { "Midiendo el disco" }
+    let title_w = v.measure_text(title, font(15.0, SEMIBOLD)) + 1.0
+    let count = "${thousands(s.scan_files)} archivos"
+    let detail = if ready { "Ya puedes limpiar. Paso 2 de 2: el resto del disco" } else if steps { "Paso 1 de 2, $count" } else { count }
+    v.stack("midiendo", fixed(w, 20.0)) { mut v =>
+        write(mut v, title, 0.0, 0.0, title_w, 15.0, SEMIBOLD, l.text, LEFT)
+        write(mut v, detail, title_w + 12.0, 1.5, w - title_w - 14.0, 13.0, REGULAR, l.muted, LEFT)
+    }
+}
+
+/// Qué significan las rayas del mapa, con el borde derecho en `right`.
+fn legend(mut v: ui.View<Msg>, s: State, right: f32, y: f32) {
+    let text = "Se puede volver a generar"
+    write(mut v, text, right, y, 190.0, 12.5, REGULAR, s.look.muted, RIGHT)
+    let r = ui.Rect.new(right - v.measure_text(text, font(12.5, REGULAR)) - 30.0, y + 2.0, 22.0, 13.0)
+    let _ = v.paint_rect(ui.PaintRect { at: r, radius: 3.0, fill: s.look.track })
+    hatch(mut v, r, s.look.muted)
+}
+
+// ---- Mapa
+
+fn map(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    let (w, h) = s.map_size()
+    let clip = v.style(ui.Style { clip_children: true })
+    // El zoom: `to` empieza viéndose donde estaba `from` y termina en su sitio.
+    let turn = v.spring("zoom", s.map.zoom.to_f32(), motion.GLIDE)
+    let p = std.num.max(std.num.min(1.0 - (s.map.zoom.to_f32() - turn), 1.0), 0.0)
+    let still = p > 0.995 || s.map.zoom == 0u32
+    let (from, to) = (s.map.from, s.map.to)
+    let moving = v.spring("crece", s.map.flow.to_f32(), motion.GLIDE)
+    let q = std.num.max(std.num.min(1.0 - (s.map.flow.to_f32() - moving), 1.0), 0.0)
+    v.stack("mapa", ui.Box { style: clip, ..fixed(w, h) }) { mut v =>
+        v.describe_image("Mapa de lo que ocupa cada carpeta")
+        for i in 0..s.map.tiles.len() {
+            let t = s.map.tiles[i]
+            let r = if !still { between(t.rect, to, from, p) } else if q < 0.995 { between(t.rect, t.rect, t.from, q) } else { t.rect }
+            if r.right() < 0.0 || r.bottom() < 0.0 || r.x > w || r.y > h { continue }
+            tile(mut v, s, t, r, still)
+        }
+        let marked: Option<u64> = s.map.hovered
+        if s.screen == Screen.Explore && s.explore.hovered is .Some(row) {
+            if s.explore.rows is .Some(rows) { if row < rows.len() { marked = tile_of(s.map.tiles, std.path.join(s.explore.path, rows[row].name)) } }
+        }
+        if still && marked is .Some(i) {
+            if i < s.map.tiles.len() { let _ = v.paint_rect(ui.PaintRect { at: s.map.tiles[i].rect, radius: corner(s.map.tiles[i], s.map.tiles[i].rect), fill: ui.Color.clear(), border_w: 2.0, border_color: l.text }) }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Move => .Send(.MapMove { x: e.x, y: e.y })
+            .Leave => .Send(.MapLeave)
+            .Down { button: .Left, .. } => .Send(.MapClick { x: e.x, y: e.y })
+            .Down { button: .Right, .. } => .Send(.MapMenu { x: e.x, y: e.y, at_x: e.rect.x + e.x, at_y: e.rect.y + e.y })
+            .Wheel { dx, dy, precise } => if precise && dx != 0.0 { .Send(.Swipe { dx, dy, time_ns: e.time_ns }) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// Dónde se ve `r` cuando la región `to` se está mostrando entre `from` y ella misma.
+pub fn between(r: ui.Rect, to: ui.Rect, from: ui.Rect, p: f32) -> ui.Rect {
+    let x = from.x + (to.x - from.x) * p
+    let y = from.y + (to.y - from.y) * p
+    let kx = (from.w + (to.w - from.w) * p) / std.num.max(to.w, 1.0)
+    let ky = (from.h + (to.h - from.h) * p) / std.num.max(to.h, 1.0)
+    ui.Rect.new(x + (r.x - to.x) * kx, y + (r.y - to.y) * ky, r.w * kx, r.h * ky)
+}
+
+/// Esquina de un cuadro: menor cuanto más adentro, y nunca tanto que uno pequeño parezca una píldora.
+fn corner(t: Tile, r: ui.Rect) -> f32 { std.num.min(std.num.max(8.0 - 2.0 * t.depth.to_f32(), 4.0), std.num.max(std.num.min(r.w, r.h) * 0.2, 2.0)) }
+
+fn tile(mut v: ui.View<Msg>, s: State, t: Tile, r: ui.Rect, with_text: bool) {
+    let l = s.look
+    let fill = l.tile(t.hue, t.depth, t.open)
+    let color = ink(fill)
+    let quiet = over(fill, color, 0.75)
+    let _ = v.paint_rect(ui.PaintRect { at: r, radius: corner(t, r), fill, border_w: 1.0, border_color: over(fill, l.hue(t.hue), if t.depth == 0 { 0.45 } else { 0.28 }) })
+    let labeled = with_text && r.w >= 34.0 && r.h >= 15.0
+    // La carpeta principal se nombra más fuerte que sus hijas.
+    let face = if t.depth == 0 { SEMIBOLD } else { MEDIUM }
+    if t.regenerable && !t.open {
+        // Blood pinta las rayas sobre el texto: empiezan debajo de él o, si no hay alto, a su derecha.
+        let top: f32 = if labeled && r.h > 46.0 { 34.0 } else { 0.0 }
+        let left: f32 = if labeled && top == 0.0 { std.num.max(v.measure_text(t.label, font(11.5, face)), v.measure_text(size(t.bytes), font(10.5, MONO))) + 14.0 } else { 0.0 }
+        hatch(mut v, ui.Rect.new(r.x + left + 1.0, r.y + top + 1.0, r.w - left - 2.0, r.h - top - 2.0), over(fill, color, 0.16))
+    }
+    if !labeled { return }
+    let room = r.w - 12.0
+    write(mut v, t.label, r.x + 6.0, r.y + 2.5, room, 11.5, face, color, LEFT)
+    // Un peso cortado a la mitad engaña: o cabe entero o no se muestra.
+    let bytes = size(t.bytes)
+    let need = v.measure_text(bytes, font(10.5, MONO))
+    if t.open {
+        let used = v.measure_text(t.label, font(11.5, face))
+        if used + 8.0 + need <= room { write(mut v, bytes, r.x + 14.0 + used, r.y + 3.0, need + 1.0, 10.5, MONO, quiet, LEFT) }
+    } else if r.h > 31.0 && need <= room {
+        write(mut v, bytes, r.x + 6.0, r.y + 17.5, need + 1.0, 10.5, MONO, quiet, LEFT)
+    }
+}
+
+// ---- Explorar
+
+fn explore(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    let w = s.content_w()
+    if !s.disks[s.current].measured {
+        gap_h(mut v, "aire", s.h * 0.28)
+        empty_state(mut v, s, w, "internaldrive", "Aún estoy midiendo el disco", "En cuanto termine podrás entrar a cada carpeta.")
+        return
+    }
+    let path = s.explore.path
+    let bytes = if s.node(path) is .Some(n) { n.bytes } else if s.explore.small is .Some(n) { n.bytes } else { 0 }
+    let growing = if s.node(path) is .Some(n) { n.partial } else { s.disks[s.current].partial }
+    let label = if growing { "${size(bytes)} hasta ahora" } else { size(bytes) }
+    let label_w = v.measure_text(label, font(15.0, SEMIBOLD)) + 2.0
+    let explained = has_regenerable(s.map.tiles) && w > 760.0
+    let trail = w - 84.0 - label_w - (if explained { 230.0 } else { 12.0 })
+    v.row("ruta", ui.Box { align: .Center, gap: 6.0, ..fixed(w, 28.0) }) { mut v =>
+        write(mut v, label, w, 4.0, label_w, 15.0, SEMIBOLD, l.text, RIGHT)
+        if explained { legend(mut v, s, w - label_w - 18.0, 6.0) }
+        // Atrás sin historial sube una carpeta, así nunca deja sin salida.
+        icon_button(mut v, s, "atras", "chevron.left", "Atrás", path != s.mount() || !s.explore.back.is_empty(), .Back)
+        icon_button(mut v, s, "adelante", "chevron.right", "Adelante", !s.explore.forward.is_empty(), .Forward)
+        breadcrumbs(mut v, s, trail)
+    }
+    gap_h(mut v, "aire", 8.0)
+    let (_, h) = s.map_size()
+    v.row("cuerpo", ui.Box { gap: 14.0, ..fixed(w, h) }) { mut v =>
+        files(mut v, s, s.list_w(), h)
+        map(mut v, s)
+    }
+}
+
+/// El disco y las últimas cuatro carpetas.
+fn breadcrumbs(mut v: ui.View<Msg>, s: State, room: f32) {
+    let l = s.look
+    let mount = s.mount()
+    let parts: Vec<str> = [s.explore.path.clone()]
+    while parts[parts.len() - 1] != mount && parts.len() < 64 {
+        let up = (std.path.parent(parts[parts.len() - 1]) ?? "/").clone()
+        parts.push(up)
+    }
+    let left = room
+    let hidden = parts.len() > 5
+    let each = std.num.min((room - 60.0) / std.num.min(parts.len(), 5).to_f32() - 16.0, 220.0)
+    for i in 0..parts.len() {
+        let at = parts.len() - 1 - i
+        if hidden && i > 0 && at >= 4 {
+            if i == 1 { v.stack("puntos", fixed(18.0, 26.0)) { mut v => write(mut v, "…", 4.0, 5.0, 14.0, 13.0, REGULAR, l.muted, LEFT) } }
+            continue
+        }
+        if i > 0 { icon(mut v, "flecha $i", "chevron.right", 10.0, l.outline) }
+        let last = at == 0
+        let name = if i == 0 { s.disks[s.current].disk.name.clone() } else { leaf(parts[at]).clone() }
+        let f = if last { font(15.0, SEMIBOLD) } else { font(13.5, REGULAR) }
+        let w = std.num.min(v.measure_text(name, f) + 1.0, std.num.max(if last { left - 12.0 } else { each }, 40.0))
+        left = left - w - 24.0
+        let style = if last { v.style(ui.Style {}) } else { row_style(mut v, s, l.surface, false, 8.0) }
+        v.stack("parte $i", ui.Box { style, ..fixed(w + 10.0, 26.0) }) { mut v =>
+            if !last { v.on_click(.Open { path: parts[at].clone() }) }
+            write(mut v, name, 5.0, if last { 3.0 } else { 4.0 }, w + 1.0, f.size_pt, f.face, if last { l.text } else { l.muted }, LEFT)
+            spoken(mut v, name)
+        }
+    }
+}
+
+fn files(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    if s.explore.rows is .Some(rows) {
+        if rows.is_empty() {
+            v.col("lista", fixed(w, h)) { mut v =>
+                gap_h(mut v, "aire", 40.0)
+                empty_state(mut v, s, w, "folder", "Carpeta vacía", "O macOS no deja leerla.")
+            }
+            return
+        }
+        v.scroll("lista ${s.explore.path}", fixed(w, h)) { mut v => file_rows(mut v, s, rows, w - 8.0) }
+        return
+    }
+    // Mientras llega la lista completa se ve lo que ya se sabe.
+    v.scroll("lista ${s.explore.path}", fixed(w, h)) { mut v => if s.shown() is .Some(n) { file_rows(mut v, s, n.children, w - 8.0) } }
+}
+
+fn file_rows(mut v: ui.View<Msg>, s: State, rows: [Node], w: f32) {
+    let l = s.look
+    let heaviest = if rows.len > 0 { std.num.max(rows[0].bytes, 1) } else { 1 }
+    for i in 0..std.num.min(rows.len, MAX_ROWS) {
+        let row = rows[i]
+        // El mismo color que su cuadro en el mapa.
+        let slot: Option<u8> = .None
+        let place = std.path.join(s.explore.path, row.name)
+        for t in s.folder_tints { if t.key == place { slot = .Some(t.hue) } }
+        let tint = l.hue(slot)
+        let style = row_style(mut v, s, l.surface, false, 8.0)
+        v.row_ix(i, ui.Box { style, align: .Center, pad: ui.Insets.xy(6.0, 0.0), ..fixed(w, 30.0) }) { mut v =>
+            if row.is_dir { v.on_click(.Open { path: std.path.join(s.explore.path, row.name) }) }
+            let share = std.num.min(row.bytes.to_f32() / heaviest.to_f32(), 1.0)
+            let fill = over(l.surface, tint, 0.24)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 1.0, std.num.max(w * share, 2.0), 28.0), radius: 6.0, fill })
+            let label = if row.partial && row.bytes == 0 { "Midiendo" } else { size(row.bytes) }
+            let label_w = v.measure_text(label, font(11.5, MONO)) + 1.0
+            write(mut v, label, w - 8.0, 7.5, label_w, 11.5, MONO, if share > 0.7 { l.text } else { l.muted }, RIGHT)
+            write(mut v, row.name, 29.0, 6.5, w - 47.0 - label_w, 13.0, REGULAR, l.text, LEFT)
+            icon(mut v, "i", if row.is_dir { "folder" } else { "doc" }, 14.0, over(tint, l.text, 0.3))
+            spoken(mut v, "${row.name}, $label")
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Right, .. } => .Send(.RowMenu { index: i, x: e.rect.x + e.x, y: e.rect.y + e.y })
+                .Move => if s.explore.hovered == Option<u64>.Some(i) { .Pass } else { .Send(.RowHover { index: .Some(i) }) }
+                .Leave => .Send(.RowHover { index: .None })
+                _ => .Pass
+            }
+        }
+    }
+    if rows.len > MAX_ROWS { v.stack("resto", fixed(w, 30.0)) { mut v => write(mut v, "${thousands(rows.len - MAX_ROWS)} elementos más pequeños", 29.0, 7.0, w - 40.0, 12.0, REGULAR, l.muted, LEFT) } }
+}
+
+// ---- Desarrollo y Basura
+
+fn groups(mut v: ui.View<Msg>, s: State, dev: bool) {
+    let l = s.look
+    let w = s.content_w()
+    let list = s.groups(dev)
+    let bytes = selected_bytes(list)
+    v.row("cabecera", ui.Box { align: .Center, justify: .End, ..fixed(w, 46.0) }) { mut v =>
+        write(mut v, if dev { "Desarrollo" } else { "Basura" }, 0.0, 0.0, w - 180.0, 22.0, SEMIBOLD, l.text, LEFT)
+        write(mut v, if dev { "Lo que tus herramientas vuelven a generar. Tu código no se toca." } else { "Copias temporales y restos. Tus documentos no se tocan." }, 0.0, 29.0, w - 180.0, 13.0, REGULAR, l.muted, LEFT)
+        button(mut v, s, "limpiar", if bytes > 0 { "Limpiar ${size(bytes)}" } else { "Limpiar" }, true, bytes > 0 && s.work.is_none(), .AskSelected { dev })
+    }
+    gap_h(mut v, "aire", 14.0)
+    if list.len == 0 {
+        gap_h(mut v, "arriba", s.h * 0.2)
+        if s.disks[s.current].searched { empty_state(mut v, s, w, "checkmark", "Todo limpio", "No encontré nada que limpiar aquí.") }
+        else { empty_state(mut v, s, w, "internaldrive", "Aún estoy midiendo tu carpeta", "En cuanto termine verás aquí qué puedes limpiar.") }
+        return
+    }
+    if dev {
+        let ask = "Sugerir proyectos sin tocar hace"
+        let two = s.idle_days == 60u32
+        let ask_w = v.measure_text(ask, font(13.0, REGULAR)) + 1.0
+        v.row("plazo", ui.Box { align: .Center, gap: 8.0, ..fixed(w, 28.0) }) { mut v =>
+            v.stack("pregunta", fixed(ask_w, 28.0)) { mut v => write(mut v, ask, 0.0, 5.5, ask_w, 13.0, REGULAR, l.text, LEFT) }
+            segments(mut v, s, "meses", [Segment { label: "1 mes", selected: !two, msg: .Idle { days: 30u32 } }, Segment { label: "2 meses", selected: two, msg: .Idle { days: 60u32 } }])
+            v.stack("consejo", ui.Box { h: .Fixed { pt: 28.0 } }) { mut v => write(mut v, if two { "Lo más seguro" } else { "Libera más, pero quizá reinstales algo pronto" }, 0.0, 5.5, w - ask_w - 180.0, 13.0, REGULAR, l.muted, LEFT) }
+        }
+        gap_h(mut v, "aire 2", 14.0)
+    }
+    v.scroll(if dev { "grupos dev" } else { "grupos basura" }, ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        for i in 0..list.len { group_card(mut v, s, dev, i, list[i], w) }
+        gap_h(mut v, "final", 20.0)
+    }
+}
+
+fn group_card(mut v: ui.View<Msg>, s: State, dev: bool, index: u64, g: Group, w: f32) {
+    let l = s.look
+    let open = false
+    for t in s.open_groups { if t == g.title { open = true } }
+    let (free, chosen, chosen_bytes): (u64, u64, u64) = (0, 0, 0)
+    let icons = false
+    for i in g.items {
+        if !i.locked { free = free + 1 }
+        if i.selected { chosen = chosen + 1; chosen_bytes = chosen_bytes + i.bytes }
+        if i.app.is_some() { icons = true }
+    }
+    let busy = s.work.is_some()
+    let total = size(group_bytes(g))
+    let style = card_style(mut v, s, false, true)
+    v.col(g.title, ui.Box { style, w: .Fixed { pt: w } }) { mut v =>
+        let head = row_style(mut v, s, l.card, false, 0.0)
+        v.row("cabeza", ui.Box { style: head, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 12.0, bottom: 0.0 }, ..fixed(w, 54.0) }) { mut v =>
+            v.on_click(.Fold { title: g.title.clone() })
+            if open { v.describe(ui.EXPANDED, "") }
+            write(mut v, total, w - 38.0, 18.5, 96.0, 13.0, MONO, l.text, RIGHT)
+            let of = if chosen == 0 { "${g.items.len()} en total" } else { "$chosen de ${g.items.len()} elegidos, ${size(chosen_bytes)}" }
+            let of_w = v.measure_text(of, font(12.5, REGULAR)) + 1.0
+            write(mut v, of, w - 138.0, 19.0, of_w, 12.5, REGULAR, l.muted, RIGHT)
+            let room = w - 138.0 - of_w - 56.0
+            write(mut v, g.title, 44.0, 9.5, room, 14.0, SEMIBOLD, l.text, LEFT)
+            write(mut v, g.note, 44.0, 29.0, room, 12.0, REGULAR, l.muted, LEFT)
+            checkbox(mut v, s, "casilla", "Elegir ${g.title}", if chosen == 0 { .Off } else if chosen == free { .On } else { .Some }, free > 0 && !busy, .ToggleGroup { dev, group: index })
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            icon(mut v, "flecha", if open { "chevron.down" } else { "chevron.right" }, 12.0, l.muted)
+            spoken(mut v, "${g.title}, $total. ${if open { "Ocultar" } else { "Ver" }}")
+        }
+        if open { for i in 0..std.num.min(g.items.len(), MAX_ROWS) { item_row(mut v, s, dev, index, i, g.items[i], icons, w) } }
+    }
+}
+
+fn item_row(mut v: ui.View<Msg>, s: State, dev: bool, group: u64, index: u64, item: Item, icons: bool, w: f32) {
+    let l = s.look
+    let enabled = !item.locked && s.work.is_none()
+    let toggle: Msg = .ToggleItem { dev, group, item: index }
+    let style = row_style(mut v, s, l.card, false, 0.0)
+    let bytes = if item.bytes == 0 { "Sin medir" } else { size(item.bytes) }
+    let reason = item.warning ?? item.detail.clone()
+    v.row_ix(index, ui.Box { style, align: .Center, gap: 2.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 }, ..fixed(w, 44.0) }) { mut v =>
+        if enabled { v.on_click(toggle.clone()) }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(14.0, 0.0, w - 28.0, 1.0), fill: l.hairline })
+        let left: f32 = if icons { 80.0 } else { 44.0 }
+        let dim: f32 = if item.locked { 0.6 } else { 1.0 }
+        let bytes_w = v.measure_text(bytes, font(12.0, MONO)) + 1.0
+        write(mut v, bytes, w - 16.0, 14.0, bytes_w, 12.0, MONO, over(l.card, l.text, dim), RIGHT)
+        let room = w - 30.0 - bytes_w - left
+        write(mut v, item.title, left, 5.5, room, 13.0, MEDIUM, over(l.card, l.text, dim), LEFT)
+        // Muchas apps abiertas a la vez son lo normal, no una alarma.
+        let detail = if item.warning is .Some(warning) { if item.locked { warning.clone() } else { "${item.detail}. $warning" } } else { item.detail.clone() }
+        write(mut v, detail, left, 23.0, room, 12.0, REGULAR, if item.warning.is_some() && !item.locked { l.warning } else { l.muted }, LEFT)
+        checkbox(mut v, s, "casilla", "${item.title}, $bytes, $reason", if item.selected { .On } else { .Off }, enabled, toggle.clone())
+        if icons {
+            if item.app is .Some(app) { app_icon(mut v, app, if item.locked { 0.6 } else { 1.0 }) }
+            else { glyph(mut v, s, "folder") }
+        }
+        spoken(mut v, item.title)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => .Send(.ItemMenu { dev, group, item: index, x: e.rect.x + e.x, y: e.rect.y + e.y })
+            _ => .Pass
+        }
+    }
+}
+
+fn app_icon(mut v: ui.View<Msg>, path: str, alpha: f32) {
+    v.icon("icono", path, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec { kind: .File, tint: ui.IconTint.Native { alpha } })
+    v.decorative()
+}
+
+fn glyph(mut v: ui.View<Msg>, s: State, symbol: str) {
+    let style = v.style(ui.Style { radius: 6.0, bg: .Some(s.look.track) })
+    v.row("icono", ui.Box { style, align: .Center, justify: .Center, ..fixed(22.0, 22.0) }) { mut v => icon(mut v, "i", symbol, 13.0, s.look.muted) }
+}
+
+// ---- Recursos
+
+fn is_open(a: AppUse) -> bool { a.kind == AppKind.Window || a.kind == AppKind.MenuBar }
+
+fn resources(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    let w = s.content_w()
+    v.stack("cabecera", fixed(w, 58.0)) { mut v =>
+        write(mut v, "Recursos", 0.0, 0.0, w, 22.0, SEMIBOLD, l.text, LEFT)
+        write(mut v, "Qué usa cada app ahora y todo lo que ha usado desde que se abrió.", 0.0, 29.0, w, 13.0, REGULAR, l.muted, LEFT)
+    }
+    if s.apps.is_empty() {
+        gap_h(mut v, "aire", s.h * 0.2)
+        empty_state(mut v, s, w, "waveform.path.ecg", "Midiendo tus apps", "Tarda un segundo.")
+        return
+    }
+    let (memory, open, processes): (u64, u64, u64) = (0, 0, 0)
+    let cpu: f64 = 0.0
+    for a in s.apps {
+        memory = memory + a.memory
+        cpu = cpu + a.cpu_now
+        processes = processes + a.processes
+        if is_open(a) { open = open + 1 }
+    }
+    let card_w = std.f32.floor((w - 2.0 * GAP) / 3.0)
+    v.row("tarjetas", ui.Box { gap: GAP }) { mut v =>
+        card(mut v, s, "memoria", card_w, "Memoria", "${size(memory)} de ${size(s.ram)}", if s.swap > 0 { "y ${size(s.swap)} pasaron al disco (swap)" } else { "Nada pasó al disco" }, .None, false, .None)
+        card(mut v, s, "cpu", card_w, "CPU", "${(cpu / s.cores.to_f64() + 0.5).to_u64()} % en uso", "Entre los ${s.cores} núcleos", .None, false, .None)
+        card(mut v, s, "apps", card_w, "Apps", "$open abiertas", "${s.apps.len() - open} en segundo plano, $processes procesos", .None, false, .None)
+    }
+    gap_h(mut v, "aire 1", 14.0)
+    v.row("filtros", ui.Box { align: .Center, gap: 8.0, ..fixed(w, 28.0) }) { mut v =>
+        segments(mut v, s, "filtro", [
+            Segment { label: "Todas", selected: s.filter == Filter.All, msg: .PickFilter { filter: .All } },
+            Segment { label: "Abiertas", selected: s.filter == Filter.Open, msg: .PickFilter { filter: .Open } },
+            Segment { label: "En segundo plano", selected: s.filter == Filter.Background, msg: .PickFilter { filter: .Background } },
+        ])
+        v.stack("orden", ui.Box { h: .Fixed { pt: 28.0 } }) { mut v => if w > 700.0 { write(mut v, "Ordenar por", w - 548.0, 5.5, 80.0, 13.0, REGULAR, l.muted, RIGHT) } }
+        segments(mut v, s, "ordenar", [
+            Segment { label: "CPU ahora", selected: s.sort == Sort.Now, msg: .PickSort { sort: .Now } },
+            Segment { label: "Memoria", selected: s.sort == Sort.Memory, msg: .PickSort { sort: .Memory } },
+            Segment { label: "En total", selected: s.sort == Sort.Total, msg: .PickSort { sort: .Total } },
+        ])
+    }
+    gap_h(mut v, "aire 2", 8.0)
+    let row_w = w - 8.0
+    v.stack("columnas", fixed(row_w, 20.0)) { mut v =>
+        write(mut v, "App", 12.0, 2.0, 80.0, 11.5, REGULAR, l.muted, LEFT)
+        write(mut v, "CPU ahora", row_w - 12.0 - 2.0 * COLUMN, 2.0, COLUMN, 11.5, REGULAR, l.muted, RIGHT)
+        write(mut v, "Memoria", row_w - 24.0 - COLUMN, 2.0, 80.0, 11.5, REGULAR, l.muted, RIGHT)
+        write(mut v, "CPU usada en total", row_w - 12.0, 2.0, COLUMN + 6.0, 11.5, REGULAR, l.muted, RIGHT)
+    }
+    v.scroll("apps", ui.Box { h: .Fill }) { mut v =>
+        let top: f64 = 0.0
+        for a in s.apps {
+            if s.filter == Filter.Open && !is_open(a) || s.filter == Filter.Background && is_open(a) { continue }
+            top = std.num.max(top, metric(a, s.sort))
+            app_row(mut v, s, a, top, row_w)
+        }
+    }
+}
+
+const COLUMN: f32 = 104.0
+
+fn metric(a: AppUse, sort: Sort) -> f64 {
+    match sort { .Now => a.cpu_now, .Memory => a.memory.to_f64(), .Total => a.cpu_ns.to_f64() }
+}
+
+fn app_row(mut v: ui.View<Msg>, s: State, a: AppUse, top: f64, w: f32) {
+    let l = s.look
+    let age = s.now - std.num.min(a.started, s.now)
+    let cpu = "${decimal(a.cpu_now)} %"
+    let total = duration(a.cpu_ns / 1000000000)
+    let style = row_style(mut v, s, l.surface, false, 8.0)
+    v.row(a.path, ui.Box { style, align: .Center, pad: ui.Insets.xy(11.0, 0.0), ..fixed(w, 44.0) }) { mut v =>
+        let share = if top > 0.0 { (metric(a, s.sort) / top).to_f32() } else { 0.0 }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(48.0, 41.0, std.num.max((w - 60.0) * share, 2.0), 2.0), radius: 1.0, fill: l.outline })
+        write(mut v, cpu, w - 12.0 - 2.0 * COLUMN, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
+        write(mut v, size(a.memory), w - 24.0 - COLUMN, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
+        write(mut v, total, w - 12.0, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
+        let kind = match a.kind { .Window => "Abierta", .MenuBar => "En la barra de menús", .Background => "En segundo plano", .System => "Servicio de macOS" }
+        let many = if a.processes > 1 { ", ${a.processes} procesos" } else { "" }
+        let room = w - 3.0 * COLUMN - 60.0
+        write(mut v, a.name, 48.0, 5.5, room, 13.0, MEDIUM, l.text, LEFT)
+        write(mut v, "$kind desde hace ${duration(age)}$many", 48.0, 23.0, room, 12.0, REGULAR, over(l.muted, l.text, 0.2), LEFT)
+        // Solo las apps tienen icono propio; el genérico de ejecutable no dice nada.
+        if a.path.ends_with(".app") { app_icon(mut v, a.path, 1.0) } else { glyph(mut v, s, if a.kind == AppKind.System { "memorychip" } else { "terminal" }) }
+        spoken(mut v, "${a.name}, CPU $cpu, ${size(a.memory)}, $total")
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => .Send(.AppMenu { path: a.path.clone(), x: e.rect.x + e.x, y: e.rect.y + e.y })
+            _ => .Pass
+        }
+    }
+}
+
+// ---- Encima de todo
+
+/// Coloca un panel en (`x`, `y`) sin que se salga de la ventana.
+fn floating(s: State, x: f32, y: f32, w: f32, h: f32) -> ui.Box {
+    let left = std.num.max(std.num.min(x, s.w - w - 8.0), 8.0)
+    let top = std.num.max(std.num.min(y, s.h - h - 8.0), 8.0)
+    ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }
+}
+
+fn panel(mut v: ui.View<Msg>, s: State, radius: f32, input: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true, blocks_input: input, radius, bg: .Some(s.look.dialog), border_w: 1.0, border: .Some(over(s.look.hairline, s.look.text, 0.08)),
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if s.look.dark { 0.5 } else { 0.16 },
+    })
+}
+
+fn tooltip(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    if s.screen != Screen.Home && s.screen != Screen.Explore { return }
+    let .Some(i) = s.map.hovered else { return }
+    if i >= s.map.tiles.len() { return }
+    let t = s.map.tiles[i]
+    let total = std.num.max(s.disks[s.current].tree.bytes, 1)
+    let names: Vec<str> = []
+    let sizes: Vec<str> = []
+    if t.path is .Some(p) {
+        if s.node(p) is .Some(n) { for k in 0..std.num.min(n.children.len(), 5) { names.push(n.children[k].name.clone()); sizes.push(size(n.children[k].bytes)) } }
+    }
+    let h = 52.0 + (if names.is_empty() { 0.0 } else { 24.0 + names.len().to_f32() * 19.0 })
+    let (map_w, map_h) = s.map_size()
+    let x = s.w - 20.0 - map_w + s.map.x + 14.0
+    let y = s.h - s.status_h() - 18.0 - map_h + s.map.y + 18.0
+    // Sin sitio a la derecha o abajo, al otro lado del puntero: nunca lo tapa.
+    let left = if x + 300.0 > s.w - 8.0 { x - 328.0 } else { x }
+    let top = if y + h > s.h - 8.0 { y - h - 30.0 } else { y }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("nota", ui.Box { style: layer, ..floating(s, left, top, 300.0, h) }) { mut v =>
+        let style = panel(mut v, s, 10.0, false)
+        v.stack("panel", ui.Box { style, ..fixed(300.0, h) }) { mut v =>
+            write(mut v, t.label, 12.0, 8.0, 276.0, 13.5, SEMIBOLD, l.text, LEFT)
+            write(mut v, "${size(t.bytes)}, ${decimal(t.bytes.to_f64() * 100.0 / total.to_f64())} % de lo medido", 12.0, 28.0, 276.0, 13.0, REGULAR, l.muted, LEFT)
+            if !names.is_empty() { write(mut v, "Lo más pesado de adentro", 12.0, 53.0, 276.0, 11.0, REGULAR, l.muted, LEFT) }
+            for k in 0..names.len() {
+                let line = 71.0 + k.to_f32() * 19.0
+                write(mut v, names[k], 12.0, line, 190.0, 12.5, REGULAR, l.text, LEFT)
+                write(mut v, sizes[k], 288.0, line + 0.5, 86.0, 11.5, MONO, l.muted, RIGHT)
+            }
+        }
+    }
+}
+
+fn menu(mut v: ui.View<Msg>, s: State, m: Menu) {
+    let l = s.look
+    let w: f32 = 252.0
+    for e in m.entries { w = std.num.max(w, v.measure_text(e.label, font(13.0, REGULAR)) + 40.0) }
+    let h = 12.0 + (if m.title.is_empty() { 0.0 } else { 24.0 }) + m.entries.len().to_f32() * 26.0 + (if m.note.is_empty() { 0.0 } else { 24.0 })
+    let clear = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("menu", ui.Box { style: clear, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CloseMenu)
+        let nothing = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("fuera", ui.Box { style: nothing, w: .Fill, h: .Fill })
+        v.decorative()
+        v.on_input { move e => match e.kind { .Down { .. } => .Send(.CloseMenu), .Wheel { .. } => .Send(.CloseMenu), _ => .Pass } }
+        v.col("sitio", floating(s, m.x, m.y, w, h)) { mut v =>
+            let style = panel(mut v, s, 10.0, true)
+            v.col("panel", ui.Box { style, pad: ui.Insets.all(6.0), ..fixed(w, h) }) { mut v =>
+                if !m.title.is_empty() { v.stack("nombre", fixed(w - 12.0, 24.0)) { mut v => write(mut v, m.title, 10.0, 4.0, w - 32.0, 11.0, REGULAR, l.muted, LEFT) } }
+                for i in 0..m.entries.len() {
+                    let e = m.entries[i]
+                    let hot = v.style(ui.Style { radius: 5.0, bg: .Some(l.dialog), hover_bg: if e.msg.is_some() { .Some(over(l.dialog, l.text, 0.09)) } else { .None } })
+                    v.stack_ix(i, ui.Box { style: hot, ..fixed(w - 12.0, 26.0) }) { mut v =>
+                        if e.msg is .Some(msg) { v.on_click(msg.clone()) } else { v.describe(ui.DISABLED, "") }
+                        write(mut v, e.label, 10.0, 4.5, w - 32.0, 13.0, REGULAR, over(l.dialog, l.text, if e.msg.is_some() { 1.0 } else { 0.45 }), LEFT)
+                        spoken(mut v, e.label)
+                    }
+                }
+                if !m.note.is_empty() { v.stack("motivo", fixed(w - 12.0, 24.0)) { mut v => write(mut v, m.note, 10.0, 4.0, w - 24.0, 11.0, REGULAR, l.muted, LEFT) } }
+            }
+        }
+    }
+}
+
+fn dialog(mut v: ui.View<Msg>, s: State, q: Question) {
+    let l = s.look
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(l.scrim) })
+    v.stack("pregunta", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        let nothing = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("fuera", ui.Box { style: nothing, w: .Fill, h: .Fill })
+        v.on_click(.Cancel)
+        v.decorative()
+        v.col("centro", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let style = panel(mut v, s, 14.0, true)
+            let title = v.style(ui.Style { font: font(17.0, SEMIBOLD), color: .Some(l.text) })
+            let body = v.style(ui.Style { font: font(13.0, REGULAR), color: .Some(l.muted) })
+            v.col("panel", ui.Box { style, w: .Fixed { pt: 444.0 }, gap: 8.0, pad: ui.Insets.all(22.0) }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Cancel)
+                v.text_box("titulo", q.title, .Fixed { pt: 400.0 }, .Hug, title)
+                listed(mut v, s, q)
+                for i in 0..q.lines.len() { v.text_box("linea $i", q.lines[i], .Fixed { pt: 400.0 }, .Hug, body) }
+                gap_h(mut v, "aire", 4.0)
+                v.row("botones", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+                    button(mut v, s, "cancelar", "Cancelar", false, true, .Cancel)
+                    button(mut v, s, "aceptar", q.button, true, true, .Accept)
+                }
+            }
+        }
+    }
+}
+
+/// Qué se va a borrar, con su ruta y su peso.
+fn listed(mut v: ui.View<Msg>, s: State, q: Question) {
+    if q.rows.is_empty() { return }
+    let l = s.look
+    let keep = q.data == Option<bool>.Some(false)
+    let style = v.style(ui.Style { radius: 8.0, bg: .Some(over(l.dialog, l.text, 0.045)), border_w: 1.0, border: .Some(l.hairline) })
+    let tall = 20.0 * q.rows.len().to_f32() + 14.0
+    v.stack("lista", ui.Box { style, ..fixed(400.0, tall) }) { mut v =>
+        for i in 0..q.rows.len() {
+            let row = q.rows[i]
+            let y = 9.0 + 20.0 * i.to_f32()
+            let bytes = if keep && i > 0 { "se queda" } else { size(row.bytes) }
+            let bytes_w = v.measure_text(bytes, font(11.5, MONO)) + 1.0
+            write(mut v, bytes, 388.0, y, bytes_w, 11.5, MONO, l.muted, RIGHT)
+            let label = tail(mut v, row.label, font(11.5, MONO), 366.0 - bytes_w)
+            write(mut v, label, 12.0, y, 366.0 - bytes_w, 11.5, MONO, if keep && i > 0 { l.muted } else { l.text }, LEFT)
+        }
+    }
+    if q.data is .Some(on) {
+        v.row("datos", ui.Box { align: .Center, ..fixed(400.0, 28.0) }) { mut v =>
+            write(mut v, "Quitar también sus datos y ajustes", 32.0, 5.5, 340.0, 13.0, REGULAR, l.text, LEFT)
+            checkbox(mut v, s, "casilla", "Quitar también sus datos y ajustes", if on { .On } else { .Off }, true, .ToggleData)
+        }
+    }
+}
+
+/// Una ruta larga pierde el principio, no el final: lo último dice qué es.
+fn tail(mut v: ui.View<Msg>, path: str, f: ui.Font, width: f32) -> str {
+    let shown = path.clone()
+    let rest = path.clone()
+    while v.measure_text(shown, f) > width {
+        let cut = rest.find("/") ?? rest.len()
+        if cut + 1 >= rest.len() { return shown }
+        rest = rest[cut + 1..rest.len()].clone()
+        shown = "…/$rest"
+    }
+    shown
+}
+
+/// Avance del borrado y su resultado, abajo.
+fn status(mut v: ui.View<Msg>, s: State) {
+    let h = s.status_h()
+    if h == 0.0 { return }
+    let l = s.look
+    let w = s.content_w()
+    v.col("estado", ui.Box { h: .Fixed { pt: h }, pad: ui.Insets.xy(20.0, 10.0) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w + 40.0, 1.0), fill: l.hairline })
+        if s.work is .Some(work) {
+            v.row("fila", ui.Box { align: .Center, justify: .End, ..fixed(w, 28.0) }) { mut v =>
+                let done = "Limpiando ${std.num.min(work.done + 1, work.total)} de ${work.total}"
+                let done_w = v.measure_text(done, font(13.0, MEDIUM)) + 1.0
+                write(mut v, done, 0.0, 5.5, done_w, 13.0, MEDIUM, l.text, LEFT)
+                write(mut v, work.title, done_w + 12.0, 5.5, w - done_w - 112.0, 13.0, REGULAR, l.muted, LEFT)
+                button(mut v, s, "detener", "Detener", false, true, .Stop)
+            }
+            meter(mut v, s, "avance", w, 14.0, work.done.to_f32() / std.num.max(work.total, 1).to_f32(), 0.0)
+        } else if s.notice is .Some(n) {
+            v.row("fila", ui.Box { align: .Center, justify: .End, ..fixed(w, 30.0) }) { mut v =>
+                v.describe_live_polite()
+                write(mut v, n.text, 0.0, 6.5, w - if s.apps_denied { 220.0 } else { 100.0 }, 13.0, MEDIUM, l.text, LEFT)
+                if s.apps_denied { button(mut v, s, "dar", "Dar acceso", true, true, .GiveAppAccess); gap_w(mut v, "g", 8.0) }
+                button(mut v, s, "cerrar", "Cerrar", false, true, .CloseNotice)
+            }
+            if n.errors.is_empty() { return }
+            v.stack("fallos", fixed(w, 20.0)) { mut v => write(mut v, "No se pudo con ${n.errors.len()}:", 0.0, 0.0, w, 13.0, REGULAR, l.warning, LEFT) }
+            v.scroll("errores", ui.Box { h: .Fill }) { mut v =>
+                for i in 0..n.errors.len() { v.stack_ix(i, fixed(w, 18.0)) { mut v => write(mut v, n.errors[i], 0.0, 0.0, w - 12.0, 13.0, REGULAR, l.text, LEFT) } }
+            }
+        }
+    }
+}

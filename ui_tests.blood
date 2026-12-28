@@ -1,0 +1,106 @@
+namespace limpia_blood
+
+// La interfaz dibujada sin ventana: tamaños, contraste, teclado y ratón.
+
+/// Dibuja y devuelve lo que el revisor de diseño de Blood encuentra mal.
+fn flaws(s: State, name: str) -> Vec<str> {
+    let w = ui.Scene.open<Msg>(4096, s.w, s.h)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let theme: ui.tokens.Theme = if s.look.dark { .Dark } else { .Light }
+    let found = ui.lint_layout(w, ui.LayoutLintConfig { theme, check_text_below_6pt: true })
+    ui.lint_contrast(w, ui.ContrastConfig { theme }, mut found)
+    let out: Vec<str> = []
+    for f in found { out.push("$name ${s.w}: ${f.rule.slug()} ${f.detail} en ${f.rect.x},${f.rect.y} ${f.rect.w}x${f.rect.h} mide ${f.measured} límite ${f.limit}") }
+    // Sin nombre, VoiceOver solo dice «botón».
+    for n in w.a11y.update.nodes {
+        if n.role is .Button | .RadioButton && n.label_len == 0u32 { out.push("$name: control sin nombre en ${n.bounds.x},${n.bounds.y}") }
+    }
+    out
+}
+
+test "cada pantalla cabe y se lee en la ventana normal y en la mínima" {
+    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = std.sys.Fs.resolve(dir.path())?
+        sample_home(home)?
+        let all: Vec<str> = []
+        for dark in [true, false] {
+            let s = app(home)
+            all.append_move(flaws(s, "sin medir"))
+            for (granted, w, h) in [(false, 1180.0f32, 780.0f32), (true, 860.0f32, 560.0f32)] {
+                s.welcome = true
+                s.full_access = granted
+                s.w = w
+                s.h = h
+                all.append_move(flaws(s, "bienvenida"))
+            }
+            s.welcome = false
+            s.full_access = true
+            let scan = std.mem.take(mut s.jobs)
+            s.scan_bytes = 123400000000
+            s.scan_files = 1234567
+            for size in [(1180.0f32, 780.0f32), (860.0f32, 560.0f32)] {
+                s.apply(.Resized { w: size.0, h: size.1, focused: true })
+                s.apply(.Show { screen: .Home })
+                for ready in [false, true] {
+                    s.receive(.Partial { mount: home.clone(), tree: half(home, 40000000), findings: if ready { .Some(Findings {}) } else { .None } })
+                    s.share = 0.34
+                    s.left = .Some(if ready { 20 } else { 120 })
+                    all.append_move(flaws(s, "a medias $ready"))
+                }
+                s.disks[0].searched = false
+                tap(mut s, .Open { path: "$home/DEV" })
+                all.append_move(flaws(s, "explorar a medias"))
+            }
+            s.jobs = move scan
+            settle(mut s)
+            s.look = Scheme.new(dark)
+            for size in [(1180.0f32, 780.0f32), (860.0f32, 560.0f32)] {
+                tap(mut s, .Resized { w: size.0, h: size.1, focused: true })
+                for screen in [Screen.Home, Screen.Explore, Screen.Dev, Screen.Junk, Screen.Resources] {
+                    tap(mut s, .Show { screen })
+                    all.append_move(flaws(s, "${screen}"))
+                }
+                tap(mut s, .Show { screen: .Dev })
+                s.apply(.AskSelected { dev: true })
+                all.append_move(flaws(s, "pregunta"))
+                s.apply(.Cancel)
+            }
+        }
+        std.r#test.assert_eq("defectos: ${std.text.join(all, "; ")}", all.len(), 0)
+    }
+}
+
+fn take(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock, Mac } {
+    s.apply(move m)
+    move c
+}
+
+test "se maneja con el ratón y con el teclado" {
+    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = std.sys.Fs.resolve(dir.path())?
+        sample_home(home)?
+        let s = app(home)
+        settle(mut s)
+        let w = ui.Scene.open<Msg>(4096, s.w, s.h)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        // «Desarrollo» es la tercera fila de la barra lateral.
+        w.input_with(mut s, .Move { x: 60.0, y: 124.0 }, draw, take)
+        w.input_with(mut s, .Down { x: 60.0, y: 124.0 }, draw, take)
+        w.input_with(mut s, .Up { x: 60.0, y: 124.0 }, draw, take)
+        assert s.screen == Screen.Dev
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Key { key: .Tab }, draw, take)
+        std.r#test.assert_eq("voz ${w.a11y.speak(w.focused())}", w.a11y.speak(w.focused()), "Basura, button")
+        w.input_with(mut s, .Key { key: .Enter }, draw, take)
+        // El clic dejó el foco en «Desarrollo»: la siguiente es «Basura».
+        std.r#test.assert_eq("pantalla", "${s.screen}", "Screen.Junk")
+    }
+}

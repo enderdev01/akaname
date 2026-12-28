@@ -1,0 +1,390 @@
+namespace limpia_blood
+
+// Recorre un disco en paralelo con `getattrlistbulk`: una llamada trae nombre, tamaño y fecha de muchos archivos.
+
+/// Por debajo de esto no se guarda el detalle: se vuelve a leer al entrar, que es instantáneo.
+const KEEP_BYTES: u64 = 1000000
+
+@derive(Eq)
+pub struct Node {
+    name: str = "",
+    bytes: u64 = 0,
+    files: u32 = 0u32,
+    /// Último cambio de un archivo propio, en segundos. No cuenta lo regenerable ni `.git`.
+    newest: u32 = 0u32,
+    is_dir: bool = false,
+    artifact: Option<u8> = .None,
+    /// Todavía se está midiendo: su peso va a crecer.
+    partial: bool = false,
+    /// Carpetas y archivos grandes, de mayor a menor.
+    children: Vec<Node> = [],
+}
+
+/// Busca por ruta relativa a `node`. Vacía es el propio nodo.
+pub fn Node.find(node: Node, rel: str) -> Option<view Node> from { node } {
+    if rel.is_empty() { return .Some(node) }
+    let cut = rel.find("/") ?? rel.len()
+    for i in 0..node.children.len() {
+        if node.children[i].name == rel[0..cut] {
+            return if cut == rel.len() { .Some(node.children[i]) } else { node.children[i].find(rel[cut + 1..rel.len()]) }
+        }
+    }
+    .None
+}
+
+@derive(Copy)
+pub struct Weight { bytes: u64, files: u32 }
+
+/// Quita un nodo y descuenta su peso de todas las carpetas que lo contienen.
+pub fn Node.remove(mut node: Node, rel: str) -> Option<Weight> {
+    let cut = rel.find("/") ?? rel.len()
+    let at: Option<u64> = .None
+    for i in 0..node.children.len() { if node.children[i].name == rel[0..cut] { at = .Some(i) } }
+    let .Some(i) = at else { return .None }
+    let gone = if cut == rel.len() {
+        let w = Weight { bytes: node.children[i].bytes, files: node.children[i].files }
+        let _ = node.children.try_remove(i)
+        w
+    } else {
+        let .Some(w) = node.children[i].remove(rel[cut + 1..rel.len()]) else { return .None }
+        sort_nodes(mut node.children)
+        w
+    }
+    node.bytes = node.bytes - std.num.min(node.bytes, gone.bytes)
+    node.files = node.files - std.num.min(node.files, gone.files)
+    .Some(gone)
+}
+
+fn sort_nodes(mut nodes: Vec<Node>) {
+    nodes.sort_unstable_by { a, b => b.bytes.cmp(a.bytes) }
+}
+
+/// Enlace duro (`clone` falso) o clon de APFS: ocupan el disco una vez, así que se cuentan una sola vez.
+@derive(Copy, Eq, Hash)
+struct Shared { clone: bool, id: u64 }
+
+pub struct Progress {
+    bytes: std.sync.Atomic<u64>,
+    files: std.sync.Atomic<u64>,
+    /// Carpetas leídas: es lo que avanza al ritmo del reloj, no los bytes.
+    folders: std.sync.Atomic<u64>,
+    denied: std.sync.Atomic<u64>,
+    cancel: std.sync.Atomic<bool>,
+}
+
+pub fn Progress.new() -> Progress {
+    Progress {
+        bytes: std.sync.Atomic.new(0u64),
+        files: std.sync.Atomic.new(0u64),
+        folders: std.sync.Atomic.new(0u64),
+        denied: std.sync.Atomic.new(0u64),
+        cancel: std.sync.Atomic.new(false),
+    }
+}
+
+pub fn Progress.reset(p: Progress) {
+    p.bytes.store(0u64, .Relaxed)
+    p.files.store(0u64, .Relaxed)
+    p.folders.store(0u64, .Relaxed)
+    p.denied.store(0u64, .Relaxed)
+}
+
+struct Entry {
+    name: str,
+    is_dir: bool,
+    mounted: bool,
+    bytes: u64,
+    modified: u32,
+    shared: Option<Shared>,
+}
+
+/// Cada registro trae solo los atributos que el sistema de archivos conoce, en orden fijo.
+fn parse(r: [u8]) -> Option<Entry> {
+    let common = std.bytes.load_u32_le(r, 4)
+    let dir = std.bytes.load_u32_le(r, 12)
+    let file = std.bytes.load_u32_le(r, 16)
+    let extended = std.bytes.load_u32_le(r, 20)
+    let at: u64 = 24
+    let e = Entry { name: "", is_dir: false, mounted: false, bytes: 0, modified: 0u32, shared: .None }
+    let id: u64 = 0
+    if (common & 0x20000000u32) != 0u32 { at = at + 4 }
+    if (common & 1u32) != 0u32 {
+        let start = at + std.bytes.load_u32_le(r, at).to_u64()
+        let len = std.bytes.load_u32_le(r, at + 4).to_u64()
+        if len < 2 { return .None }
+        let raw = r[start..start + len - 1]
+        e.name = std.text.from_utf8_slice(raw) ?? std.path.OsPath.from_bytes(raw).to_str_lossy()
+        at = at + 8
+    }
+    if (common & 8u32) != 0u32 { e.is_dir = std.bytes.load_u32_le(r, at) == 2u32; at = at + 4 }
+    if (common & 0x400u32) != 0u32 {
+        e.modified = std.num.min(std.bytes.load_u64_le(r, at), 4294967295u64).to_u32()
+        at = at + 16
+    }
+    if (common & 0x2000000u32) != 0u32 { id = std.bytes.load_u64_le(r, at); at = at + 8 }
+    if (dir & 4u32) != 0u32 { e.mounted = std.bytes.load_u32_le(r, at) != 0u32; at = at + 4 }
+    if (file & 1u32) != 0u32 {
+        if std.bytes.load_u32_le(r, at) > 1u32 { e.shared = .Some(Shared { clone: false, id }) }
+        at = at + 4
+    }
+    if (file & 4u32) != 0u32 { e.bytes = std.bytes.load_u64_le(r, at); at = at + 8 }
+    let clone: u64 = 0
+    if (extended & 0x100u32) != 0u32 { clone = std.bytes.load_u64_le(r, at); at = at + 8 }
+    if (extended & 0x200u32) != 0u32 && (std.bytes.load_u64_le(r, at) & 1u64) != 0u64 && clone != 0 {
+        e.shared = .Some(Shared { clone: true, id: clone })
+    }
+    if e.name.is_empty() { .None } else { .Some(move e) }
+}
+
+fn list_dir(path: str) -> Option<Vec<Entry>> needs { Mac, std.os.Libc } {
+    let buf: Vec<u8> = Vec.filled(65536, 0u8)
+    list_into(path, mut buf)
+}
+
+/// Nada si macOS no deja leer la carpeta. `buf` se reutiliza entre carpetas.
+fn list_into(path: str, mut buf: Vec<u8>) -> Option<Vec<Entry>> needs { Mac, std.os.Libc } {
+    try {
+        // O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        let fd = std.os.from_raw(std.os.Libc.open(path, 17826048, 0u32)?)
+        defer { std.os.close(move fd) ?? () }
+        let wanted: Vec<u32> = [5u32, 0xA2000409u32, 0u32, 4u32, 5u32, 0x300u32]
+        let entries: Vec<Entry> = []
+        while true {
+            let count = Mac.getattrlistbulk(fd.borrow().raw_fd(), mut wanted, mut buf, 32)?
+            if count == 0 { break }
+            let at: u64 = 0
+            for _i in 0..count.to_u64() {
+                let len = std.bytes.load_u32_le(buf, at).to_u64()
+                if parse(buf[at..at + len]) is .Some(e) { entries.push(e) }
+                at = at + len
+            }
+        }
+        .Some(move entries)
+    } catch { std.os.Errno { .. } => .None }
+}
+
+pub fn scan(root: str, p: Progress) -> Node needs { Mac, std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    scan_live(root, "", p) { move _tree, _home => () }
+}
+
+/// Mide con ocho hilos, primero `home`, y mientras tanto enseña copias de lo que lleva.
+/// `show` recibe `true` una sola vez: cuando `home` ya está medida entera.
+pub fn scan_live(root: str, home: str, p: Progress, show: |move Node, bool| -> ()) -> Node
+    needs { Mac, std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let board = std.sync.Mutex.new(Board.new(root, home, KEEP_BYTES))
+    let once = std.sync.Mutex.new(Set.new<Shared>())
+    let over = std.sync.Atomic.new(false)
+    scope {
+        let team = fork {
+            std.tasks.for_n_unordered(8, 8) { _i => work(board, once, p, KEEP_BYTES) }
+            over.store(true, .Release)
+        }
+        let told = false
+        // La primera copia sale enseguida; las demás, con calma para que se puedan leer.
+        let wait: i64 = 125
+        while !over.load(.Acquire) {
+            std.sys.Clock.sleep(std.time.millis(25))
+            wait = wait - 25
+            let ready = !told && home != "" && board.with { mut b => b.home_done }
+            if wait > 0 && !ready { continue }
+            if home != "" && !over.load(.Acquire) && !p.cancel.load(.Relaxed) {
+                let copy = board.with { mut b => b.snapshot() }
+                show(move copy, ready)
+                if ready { told = true }
+            }
+            wait = 1000
+        }
+        std.tasks.Task.join_ok(move team)
+    }
+    let _ = std.sync.Mutex.into_inner(move once)
+    let end = std.sync.Mutex.into_inner(move board)
+    let node = end.root.take() ?? Node { is_dir: true }
+    node.name = root.clone()
+    node
+}
+
+/// Árbol de una carpeta pequeña, que el escaneo general no guardó con detalle.
+pub fn detail(path: str) -> Node needs { Mac, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let p = Progress.new()
+    let board = std.sync.Mutex.new(Board.new(path, "", 0))
+    let once = std.sync.Mutex.new(Set.new<Shared>())
+    work(board, once, p, 0)
+    let _ = std.sync.Mutex.into_inner(move once)
+    let end = std.sync.Mutex.into_inner(move board)
+    end.root.take() ?? Node { is_dir: true }
+}
+
+// ---- El reparto del trabajo
+
+/// Una carpeta por leer. `slot` es la que la contiene y `place`, el montón del que sale.
+pub struct Todo { path: str, name: str, slot: u64, depth: u64, place: u64, artifact: Option<u8>, inside: bool }
+
+/// Lo que se supo al leerla: su nodo, solo con archivos, y las carpetas que tiene dentro.
+pub struct Read { todo: Todo, node: Node, inner: Vec<Todo> }
+
+/// Una carpeta ya leída que espera a que las de dentro le sumen su peso.
+struct Slot { node: Node = Node {}, parent: u64 = 0, depth: u64 = 0, pending: u64 = 0, home: bool = false }
+
+/// Carpetas pendientes de un mismo lugar. Se lee la última en llegar: así las ramas se cierran y se sueltan pronto.
+struct Place { todo: Vec<Todo> = [], home: bool = false }
+
+pub struct Board {
+    home: str,
+    keep: u64,
+    slots: Vec<Slot> = [],
+    free: Vec<u64> = [],
+    /// El primero es el camino hasta `home`; después, uno por carpeta de `home` y uno por cada una de las demás.
+    places: Vec<Place> = [],
+    turn: u64 = 0,
+    home_done: bool = false,
+    root: Option<Node> = .None,
+}
+
+pub fn Board.new(root: str, home: str, keep: u64) -> Board {
+    let b = Board { home: home.clone(), keep }
+    b.places.push(Place { todo: [Todo { path: root.clone(), name: "", slot: 0, depth: 0, place: 0, artifact: .None, inside: false }] })
+    b
+}
+
+/// La siguiente carpeta: por turnos entre los lugares de `home`, para que crezcan a la vez, y luego el resto.
+pub fn Board.next(mut b: Board) -> Option<Todo> {
+    let at: Option<u64> = if b.places[0].todo.is_empty() { .None } else { .Some(0) }
+    for home in [true, false] {
+        for step in 1..b.places.len() + 1 {
+            let i = (b.turn + step) % b.places.len()
+            if at.is_some() || b.places[i].home != home || b.places[i].todo.is_empty() { continue }
+            b.turn = i
+            at = .Some(i)
+        }
+    }
+    let .Some(i) = at else { return .None }
+    try { .Some(b.places[i].todo.pop()?) } catch { std.NotFound { .. } => .None }
+}
+
+pub fn Board.add(mut b: Board, move read: Read) {
+    let Read { todo, node, inner } = move read
+    if inner.is_empty() && todo.depth > 0 {
+        if todo.path == b.home { b.home_done = true }
+        b.close(move node, todo.slot)
+        return
+    }
+    let slot = Slot { node, parent: todo.slot, depth: todo.depth, pending: inner.len(), home: todo.path == b.home }
+    if inner.is_empty() { b.finish_root(move slot); return }
+    let at = b.free.pop() ?? b.slots.len()
+    if at == b.slots.len() { b.slots.push(move slot) } else { b.slots[at] = move slot }
+    let of_home = todo.path == b.home
+    // Los hermanos del camino hasta `home` son lugares aparte.
+    let split = of_home || todo.depth == 0 || under(b.home, todo.path)
+    for t in move inner {
+        let next = move t
+        next.slot = at
+        next.place = todo.place
+        if split {
+            if !of_home && under(b.home, next.path) { next.place = 0 }
+            else { next.place = b.places.len(); b.places.push(Place { home: of_home }) }
+        }
+        let place = next.place
+        b.places[place].todo.push(move next)
+    }
+}
+
+fn Board.finish_root(mut b: Board, move slot: Slot) {
+    let Slot { node, home, .. } = move slot
+    sort_nodes(mut node.children)
+    if home { b.home_done = true }
+    b.root = .Some(node)
+}
+
+/// Suma una carpeta terminada a la que la contiene, y así hacia arriba mientras se vayan completando.
+fn Board.close(mut b: Board, move node: Node, slot: u64) {
+    let child = move node
+    let at = slot
+    loop {
+        sort_nodes(mut child.children)
+        gather(mut b.slots[at].node, move child, if at == 0 { b.keep } else { KEEP_BYTES })
+        b.slots[at].pending = b.slots[at].pending - 1
+        if b.slots[at].pending > 0 { return }
+        let full = std.mem.replace(mut b.slots[at], Slot {})
+        if at == 0 { b.finish_root(move full); return }
+        b.free.push(at)
+        let Slot { node: done, parent, home, .. } = move full
+        if home { b.home_done = true }
+        child = move done
+        at = parent
+    }
+}
+
+fn gather(mut into: Node, move child: Node, keep: u64) {
+    into.bytes = into.bytes + child.bytes
+    into.files = into.files + child.files
+    if child.artifact.is_none() && child.name != ".git" { into.newest = std.num.max(into.newest, child.newest) }
+    if child.bytes >= keep { into.children.push(move child) }
+}
+
+/// Copia de lo medido hasta ahora. Lo que sigue abierto va marcado `partial`.
+pub fn Board.snapshot(b: Board) -> Node {
+    if b.root is .Some(n) { return n.clone() }
+    let copies: Vec<Node> = []
+    let open: Vec<u64> = []
+    for i in 0..b.slots.len() {
+        let alive = b.slots[i].pending > 0
+        copies.push(if alive { b.slots[i].node.clone() } else { Node {} })
+        if alive { copies[i].partial = true; open.push(i) }
+    }
+    // Primero las más profundas, para que cada una llegue completa a la que la contiene.
+    open.sort_by { x, y => b.slots[y].depth.cmp(b.slots[x].depth) }
+    for i in open {
+        let node = std.mem.replace(mut copies[i], Node {})
+        sort_nodes(mut node.children)
+        if b.slots[i].depth == 0 { return node }
+        gather(mut copies[b.slots[i].parent], move node, KEEP_BYTES)
+    }
+    Node { is_dir: true, partial: true }
+}
+
+enum Turn { Read { todo: Todo }, Wait, Over }
+
+fn work(board: std.sync.Mutex<Board>, once: std.sync.Mutex<Set<Shared>>, p: Progress, keep: u64) needs { Mac, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let buf: Vec<u8> = Vec.filled(65536, 0u8)
+    let done: Option<Read> = .None
+    while !p.cancel.load(.Relaxed) {
+        let mine = done.take()
+        let turn = board.with { mut b =>
+            if mine.take() is .Some(r) { b.add(move r) }
+            if b.next() is .Some(todo) { Turn.Read { todo } } else if b.root.is_some() { Turn.Over } else { Turn.Wait }
+        }
+        match move turn {
+            .Read { todo } => { done = .Some(read_folder(move todo, p, once, keep, mut buf)) }
+            .Wait => std.sys.Clock.sleep(std.time.millis(1))
+            .Over => return
+        }
+    }
+}
+
+pub fn read_folder(move todo: Todo, p: Progress, once: std.sync.Mutex<Set<Shared>>, keep: u64, mut buf: Vec<u8>) -> Read needs { Mac, std.os.Libc, std.sys.Fs } {
+    let node = Node { name: todo.name.clone(), is_dir: true, artifact: todo.artifact }
+    let inner: Vec<Todo> = []
+    let _ = p.folders.fetch_add(1u64, .Relaxed)
+    // Solo la primera carpeta puede pedir más detalle.
+    let least = if todo.depth == 0 { keep } else { KEEP_BYTES }
+    let .Some(entries) = list_into(todo.path, mut buf) else {
+        let _ = p.denied.fetch_add(1, .Relaxed)
+        return Read { todo, node, inner }
+    }
+    for e in move entries {
+        if e.is_dir {
+            if e.mounted { continue }
+            let kind: Option<u8> = if todo.inside { .None } else { artifact(todo.path, e.name) }
+            inner.push(Todo { path: std.path.join(todo.path, e.name), name: e.name, slot: 0, depth: todo.depth + 1, place: 0, artifact: kind, inside: todo.inside || kind.is_some() })
+            continue
+        }
+        let bytes = if e.shared is .Some(key) && !(once.with { mut seen => seen.insert(key) }) { 0u64 } else { e.bytes }
+        node.bytes = node.bytes + bytes
+        node.files = node.files + 1u32
+        if e.name != ".DS_Store" { node.newest = std.num.max(node.newest, e.modified) }
+        if bytes >= least { node.children.push(Node { name: e.name, bytes, files: 1u32, newest: e.modified }) }
+    }
+    let _ = p.bytes.fetch_add(node.bytes, .Relaxed)
+    let _ = p.files.fetch_add(node.files.to_u64(), .Relaxed)
+    Read { todo, node, inner }
+}

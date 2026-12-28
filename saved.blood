@@ -1,0 +1,128 @@
+namespace limpia_blood
+
+// Discos conectados, lista de una carpeta y análisis guardado para abrir al instante.
+
+pub struct Disk {
+    name: str,
+    mount: str,
+    total: u64,
+    free: u64,
+    /// Archivos y carpetas que dice tener el sistema de archivos. Cero si no se sabe.
+    items: u64 = 0,
+}
+
+/// Discos que el Finder muestra: el de arranque y los que tengas conectados.
+pub fn disks() -> Vec<Disk> needs { std.sys.Fs, Mac } {
+    let found: Vec<Disk> = []
+    for name in list_names("/Volumes") {
+        // El de arranque aparece en /Volumes como enlace a «/».
+        let mount = try { std.sys.Fs.resolve("/Volumes/$name")? } catch { std.sys.IoError { .. } => continue }
+        let .Some(c) = capacity(mount) else { continue }
+        // El Finder oculta los discos internos, como Recovery.
+        if mount != "/" && (c.hidden || !under(mount, "/Volumes")) { continue }
+        // El arranque son dos volúmenes que se ven como uno: el del sistema y el de datos.
+        let data = if mount != "/" { 0u64 } else if capacity("/System/Volumes/Data") is .Some(d) { d.items } else { 0u64 }
+        found.push(Disk { name: name.clone(), mount, total: c.total, free: c.free, items: c.items + data })
+    }
+    found.sort_by { a, b => (if a.mount == "/" { 0u8 } else { 1u8 }).cmp(if b.mount == "/" { 0u8 } else { 1u8 }) }
+    found
+}
+
+/// Contenido de una carpeta para la lista: todos los archivos, con el peso ya medido de cada subcarpeta.
+///
+/// Con `measuring`, lo que falta por medir queda marcado en vez de medirse aquí otra vez.
+pub fn listing(path: str, known: Node, measuring: bool) -> Vec<Node> needs { Mac, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let rows: Vec<Node> = []
+    let .Some(entries) = list_dir(path) else { return rows }
+    for e in entries {
+        let row = Node { name: e.name.clone(), bytes: e.bytes, files: 1u32, newest: e.modified, is_dir: e.is_dir }
+        if e.is_dir {
+            if known.find(e.name) is .Some(n) { row.bytes = n.bytes; row.files = n.files; row.artifact = n.artifact; row.partial = n.partial }
+            else if measuring { row.partial = true }
+            else if !e.mounted { let d = detail(std.path.join(path, e.name)); row.bytes = d.bytes; row.files = d.files }
+        }
+        rows.push(move row)
+    }
+    rows.sort_by { a, b => if a.bytes == b.bytes { a.name.cmp(b.name) } else { b.bytes.cmp(a.bytes) } }
+    rows
+}
+
+const FORMAT: str = "limpiab1"
+/// Durante este tiempo el análisis guardado vale sin volver a medir.
+const RECENT_SECONDS: u64 = 600
+
+fn put_num(mut out: Vec<u8>, value: u64, size: u64) {
+    let v = value
+    for _i in 0..size { out.push((v & 255).to_u8()); v = v >> 8 }
+}
+
+fn write_node(node: Node, mut out: Vec<u8>) {
+    put_num(mut out, node.name.len(), 2)
+    for b in std.bytes.of_str(node.name) { out.push(b) }
+    put_num(mut out, node.bytes, 8)
+    put_num(mut out, node.files.to_u64(), 4)
+    put_num(mut out, node.newest.to_u64(), 4)
+    out.push(if node.is_dir { 1u8 } else { 0u8 })
+    out.push(if node.artifact is .Some(k) { k + 1u8 } else { 0u8 })
+    put_num(mut out, node.children.len(), 4)
+    for c in node.children { write_node(c, mut out) }
+}
+
+/// Falso si no se pudo guardar: solo se pierde la apertura instantánea.
+pub fn save(tree: Node, file: str) -> bool needs { std.sys.Fs } {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(FORMAT) { out.push(b) }
+    write_node(tree, mut out)
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+        std.sys.Fs.write_atomic(file, out)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+fn take_num(data: [u8], mut at: u64, size: u64) -> Option<u64> {
+    if data.len() - at < size { return .None }
+    let v: u64 = 0
+    for i in 0..size { v = v | (data[at + i].to_u64() << (i * 8)) }
+    at = at + size
+    .Some(v)
+}
+
+fn read_node(data: [u8], mut at: u64) -> Option<Node> {
+    let .Some(len) = take_num(data, mut at, 2) else { return .None }
+    if data.len() - at < len { return .None }
+    let name = try { std.text.from_utf8_slice(data[at..at + len])? } catch { std.Malformed { .. } => return .None }
+    at = at + len
+    let .Some(bytes) = take_num(data, mut at, 8) else { return .None }
+    let .Some(files) = take_num(data, mut at, 4) else { return .None }
+    let .Some(newest) = take_num(data, mut at, 4) else { return .None }
+    let .Some(is_dir) = take_num(data, mut at, 1) else { return .None }
+    let .Some(kind) = take_num(data, mut at, 1) else { return .None }
+    let .Some(count) = take_num(data, mut at, 4) else { return .None }
+    let node = Node { name, bytes, files: files.to_u32(), newest: newest.to_u32(), is_dir: is_dir != 0 }
+    if kind > 0 && kind <= ARTIFACT_KINDS.to_u64() { node.artifact = .Some((kind - 1).to_u8()) }
+    for _i in 0..count {
+        let .Some(c) = read_node(data, mut at) else { return .None }
+        node.children.push(move c)
+    }
+    .Some(node)
+}
+
+pub fn load(file: str) -> Option<Node> needs { std.sys.Fs } {
+    let data = try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => return .None }
+    if data.len() < 8 || data[0..8] != std.bytes.of_str(FORMAT).view_of() { return .None }
+    let at: u64 = 8
+    read_node(data, mut at)
+}
+
+/// Edad en segundos del análisis guardado, si todavía vale sin volver a medir.
+pub fn recent(file: str) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } {
+    let (made, now) = (modified(file).to_u64(), seconds_now())
+    if made == 0 || made > now || now - made >= RECENT_SECONDS { .None } else { .Some(now - made) }
+}
+
+/// El análisis guardado sirve para abrir al instante, pero la próxima vez hay que volver a medir.
+pub fn expire(file: str) needs { std.sys.Fs } {
+    // Si no existe o no se puede escribir, no hay nada que invalidar.
+    try { std.sys.Fs.set_times(file, .Omit, .At(std.time.Timestamp { ns: 0 }))? } catch { std.sys.IoError { .. } => () }
+}

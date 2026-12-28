@@ -1,0 +1,177 @@
+namespace limpia_blood
+
+// La ventana: reparte los mensajes, lanza lo lento en otros hilos y recoge lo que terminó.
+
+
+fn window(home: str, real: bool, move disks: Vec<Disk>, full_access: bool, shots: Option<str>, size: (f32, f32))
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit, Guide, std.tasks.Tasks, ui.WindowHost } {
+    let s = State.new(home, real, move disks, full_access, system_look())
+    s.cores = std.num.max(std.tasks.Tasks.width(), 1)
+    s.still = !real || reduced_motion()
+    s.born = std.sys.Clock.now()
+    let motion: ui.MotionPref = if reduced_motion() { .Reduced } else { .Full }
+    let progress = Progress.new()
+    let stop = std.sync.Atomic.new(false)
+    let mail: std.sync.Channel<Option<Event>> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move mail)
+    let todo: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move todo)
+    let steps: u64 = 0
+    scope {
+        // Cuatro trabajadores: medir el disco, limpiar, abrir carpetas y mirar las apps pueden coincidir.
+        let first = fork { worker(todo, mail, progress, stop) }
+        let second = fork { worker(todo, mail, progress, stop) }
+        let third = fork { worker(todo, mail, progress, stop) }
+        let fourth = fork { worker(todo, mail, progress, stop) }
+        stay_awake()
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        while r.next(
+            mut s,
+            { s, mut sh => shell(s, mut sh, motion, size) },
+            { _id, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds =>
+                loop {
+                    match move mail.try_recv() {
+                        .Ok(.Some(event)) => s.receive(move event)
+                        .Ok(.None) => { s.waiting = s.waiting - 1 }
+                        .Err(_) => break
+                    }
+                }
+                s.now = seconds_now()
+                s.follow(progress.bytes.load(.Relaxed), progress.files.load(.Relaxed), progress.folders.load(.Relaxed))
+                let notice = s.notices
+                let was_focused = s.focused
+                let granting = s.granting
+                s.apply(move msg)
+                if s.focused && !was_focused {
+                    s.look = system_look()
+                    notice_access(mut s)
+                }
+                if s.real { guide(mut s, granting) }
+                if s.notices != notice || s.notice.is_some() && s.told != s.notices {
+                    s.told = s.notices
+                    if s.notice is .Some(n) { if n.errors.is_empty() { cmds.after(std.time.millis(10000), .Expire { id: n.id }) } }
+                }
+                if s.clipboard.take() is .Some(text) { copy(text) }
+            },
+        ) {
+            if !s.jobs.is_empty() {
+                let jobs = std.mem.take(mut s.jobs)
+                for job in move jobs {
+                    if job is .Clean { .. } { stop.store(false, .Relaxed) }
+                    if job is .StopCleaning { stop.store(true, .Relaxed); continue }
+                    s.waiting = s.waiting + 1
+                    let _ = todo.try_send(move job)
+                }
+                r.wake_now()
+            }
+            if shots is .Some(folder) { capture(mut r, mut s, folder, mut steps) }
+        }
+        progress.cancel.store(true, .Relaxed)
+        stop.store(true, .Relaxed)
+        std.sync.Channel.close(todo)
+        std.tasks.Task.join_ok(move first)
+        std.tasks.Task.join_ok(move second)
+        std.tasks.Task.join_ok(move third)
+        std.tasks.Task.join_ok(move fourth)
+    }
+}
+
+/// El permiso recién dado se nota sin reabrir, si macOS lo aplica ya.
+fn notice_access(mut s: State) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Mac } {
+    if s.real && !s.full_access && has_full_access() { s.full_access = true; if !s.welcome { s.apply(.Scan) } }
+}
+
+/// Enseña el panel junto a Ajustes y lo quita cuando ya no hace falta.
+fn guide(mut s: State, before: Option<Access>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Mac, Guide } {
+    if s.granting != before { if s.granting.is_some() { Guide.show() } else { Guide.hide() } }
+    let .Some(access) = s.granting else { return }
+    if access == Access.Disk { notice_access(mut s) }
+    let state = Guide.state()
+    // 3: se cerró el panel. Al soltar el icono el panel sigue: falta activar el interruptor.
+    if state == 3 || access == Access.Disk && s.full_access { Guide.hide(); s.granting = .None }
+}
+
+fn worker(todo: std.sync.Channel<Job>, mail: std.sync.Channel<Option<Event>>, progress: Progress, stop: std.sync.Atomic<bool>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit, std.tasks.Tasks } {
+    loop {
+        try {
+            let job = todo.recv()?
+            run_job(move job, progress, stop) { move e => { let _ = mail.try_send(.Some(move e)) } }
+            let _ = mail.try_send(.None)
+        } catch { std.sync.ChannelClosed { .. } => return }
+    }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref, size: (f32, f32)) {
+    sh.window_with(ui.app.MAIN, NAME, ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(size.0, size.1), min: .Some(ui.app.Size.new(860.0, 560.0)), toolbar: .Unified { sidebar_w: SIDEBAR } },
+        theme: if s.look.dark { .Dark } else { .Light }, motion, capacity: 4096,
+    })
+    sh.on_change { info => .Resized { w: info.w, h: info.h, focused: info.focused } }
+    // Solo se despierta mientras algo trabaja: en reposo no gasta.
+    if s.waiting > 0 || !s.jobs.is_empty() { sh.every("correo", std.time.millis(if s.disks[s.current].scanning && s.screen != Screen.Explore { 120 } else { 30 }), .Wake) }
+    if s.screen == Screen.Resources { sh.every("medir", std.time.millis(s.measure_ms().to_i64()), .Measure) }
+    if s.granting.is_some() { sh.every("permiso", std.time.millis(400), .Watch) }
+    if s.welcome && !s.still { sh.every("vida", std.time.millis(16), .Watch) }
+    sh.every("minuto", std.time.millis(60000), .Tick)
+}
+
+/// Claro u oscuro, como el sistema.
+fn system_look() -> Scheme needs { std.sys.Process } {
+    Scheme.new((run("/usr/bin/defaults", ["read", "-g", "AppleInterfaceStyle"]) ?? "").trim() == "Dark")
+}
+
+fn copy(text: str) needs { ui.WindowHost } {
+    let _ = ui.engine.host_clipboard_write(0, text)
+}
+
+/// Sin `Acceso total al disco` no se puede abrir la base de datos de permisos.
+fn has_full_access() -> bool needs { std.os.Libc } {
+    try {
+        let fd = std.os.from_raw(std.os.Libc.open("/Library/Application Support/com.apple.TCC/TCC.db", 16777216, 0u32)?)
+        std.os.close(move fd) ?? ()
+        true
+    } catch { std.os.Errno { .. } => false }
+}
+
+/// `--capturas`: recorre las pantallas en claro y oscuro y guarda una imagen de cada una.
+fn capture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, folder: str, mut step: u64) needs { std.sys.Fs, std.sys.Clock, Mac, ui.WindowHost } {
+    if s.waiting > 0 || !s.jobs.is_empty() || !s.disks[0].measured { return }
+    // La CPU de ahora necesita dos muestras.
+    let cpu: f64 = 0.0
+    for a in s.apps { cpu = cpu + a.cpu_now }
+    if s.screen == Screen.Resources && cpu == 0.0 { return }
+    step = step + 1
+    // Cada pantalla tiene doce vueltas para asentarse antes de la foto.
+    if step % 12 != 0 { r.invalidate_all(); r.wake_now(); return }
+    let names: [str; 13] = ["1-inicio", "2-explorar", "3-menu", "4-confirmar", "5-desarrollo", "6-basura", "7-recursos", "8-inicio-claro", "9-explorar-claro", "10-desarrollo-claro", "11-bienvenida", "12-bienvenida-lista", "13-desinstalar"]
+    let shot = step / 12 - 1
+    if shot >= names.len { r.request_quit(); return }
+    let file = "$folder/${names[shot]}.png"
+    let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.screenshot(file) } }
+    let dev = "${s.home}/DEV"
+    match shot {
+        0 => s.apply(.Open { path: dev })
+        1 => {
+            if tile_of(s.map.tiles, "$dev/tienda") is .Some(i) { let t = s.map.tiles[i].rect; s.apply(.MapMenu { x: t.x + 12.0, y: t.y + 8.0, at_x: 700.0, at_y: 200.0 }) }
+        }
+        2 => {
+            let msg: Option<Msg> = .None
+            if s.menu is .Some(m) { for e in m.entries { if e.label.starts_with("Limpiar") { msg = e.msg.clone() } } }
+            if msg is .Some(m) { s.apply(m) }
+        }
+        3 => { s.apply(.Cancel); s.apply(.Show { screen: .Dev }); s.apply(.Fold { title: "node_modules" }) }
+        4 => s.apply(.Show { screen: .Junk })
+        5 => s.apply(.Show { screen: .Resources })
+        6 => { s.look = Scheme.new(!s.look.dark); s.apply(.Show { screen: .Home }) }
+        7 => s.apply(.Show { screen: .Explore })
+        8 => s.apply(.Show { screen: .Dev })
+        9 => { s.look = Scheme.new(!s.look.dark); s.welcome = true; s.full_access = false }
+        10 => { s.full_access = true }
+        _ => { s.welcome = false; s.apply(.Show { screen: .Home }); s.apply(.Uninstall { path: "${s.home}/Applications/Ejemplo.app" }) }
+    }
+    r.invalidate_all()
+    r.wake_now()
+}

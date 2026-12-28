@@ -1,0 +1,145 @@
+namespace limpia_blood
+
+// Cuánto usa cada app: ahora, entre dos muestras, y en total desde que se abrió.
+// macOS lleva la cuenta por proceso; no hace falta dejar nada corriendo de fondo.
+
+pub struct Process {
+    pid: i32,
+    path: str,
+    /// Tiempo de CPU desde que arrancó, en nanosegundos.
+    cpu_ns: u64,
+    memory: u64,
+    /// Arranque, en segundos desde 1970.
+    started: u64,
+    written: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum AppKind { Window, MenuBar, Background, System }
+
+/// Una app abierta según macOS: dónde está, cómo se muestra y su proceso principal.
+pub struct Running { bundle: str, name: str, kind: AppKind, pid: i32 }
+
+pub struct AppUse {
+    name: str,
+    /// La app o el ejecutable, para su icono y para el Finder.
+    path: str,
+    kind: AppKind,
+    processes: u64 = 0,
+    /// Por ciento de un núcleo, como el Monitor de Actividad.
+    cpu_now: f64 = 0.0,
+    memory: u64 = 0,
+    cpu_ns: u64 = 0,
+    started: u64,
+    written: u64 = 0,
+    /// Proceso al que se le puede pedir que salga.
+    pid: Option<i32> = .None,
+}
+
+pub struct Sample { processes: Vec<Process>, at_ns: u64 }
+
+/// Los procesos de esta cuenta. Los del sistema piden permisos de administrador.
+pub fn sample() -> Sample needs { Mac, std.sys.Clock } {
+    let base: Vec<u32> = [1u32, 1u32]
+    let _ = Mac.mach_timebase_info(mut base)
+    let (numer, denom) = (base[0].to_u64(), std.num.max(base[1].to_u64(), 1))
+    let me = Mac.getuid()
+    let processes: Vec<Process> = []
+    let info: Vec<u8> = Vec.filled(136, 0u8)
+    let usage: Vec<u8> = Vec.filled(296, 0u8)
+    let path: Vec<u8> = Vec.filled(4096, 0u8)
+    for pid in all_pids() {
+        if Mac.proc_pidinfo(pid, 3, 0, mut info, 136) != 136 || std.bytes.load_u32_le(info, 20) != me { continue }
+        if Mac.proc_pid_rusage(pid, 4, mut usage) != 0 { continue }
+        let len = std.num.max(Mac.proc_pidpath(pid, mut path, 4096u32), 0).to_u64()
+        // En Apple Silicon los tiempos vienen en tics del reloj del procesador, no en nanosegundos.
+        let ticks = std.bytes.load_u64_le(usage, 16) + std.bytes.load_u64_le(usage, 24)
+        processes.push(Process {
+            pid,
+            path: std.path.OsPath.from_bytes(path[0..len]).to_str_lossy(),
+            cpu_ns: ticks / denom * numer + ticks % denom * numer / denom,
+            memory: std.bytes.load_u64_le(usage, 72),
+            started: std.bytes.load_u64_le(info, 120),
+            written: std.bytes.load_u64_le(usage, 152),
+        })
+    }
+    Sample { processes, at_ns: std.sys.Clock.now() }
+}
+
+/// La app dueña de un ejecutable: la `.app` más externa de su ruta, para juntar los ayudantes con su app.
+pub fn bundle_of(path: str) -> Option<str> {
+    let at: u64 = 0
+    for part in path.split("/") {
+        at = at + part.len()
+        if part.ends_with(".app") { return .Some(path[0..at].clone()) }
+        at = at + 1
+    }
+    .None
+}
+
+fn leaf(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Nombre sin la extensión, como `file_stem`.
+pub fn stem(path: str) -> str {
+    let name = leaf(path)
+    let cut: u64 = 0
+    for i in 1..name.len() { if name.byte(i) == 46u8 { cut = i } }
+    if cut == 0 { name } else { name[0..cut].clone() }
+}
+
+/// Junta los procesos por app y calcula el uso de CPU entre `before` y `now`.
+pub fn group(now: Sample, before: Option<Sample>, running: [Running]) -> Vec<AppUse> {
+    let previous: Map<i32, u64> = Map.new()
+    let elapsed: u64 = 1
+    let first = true
+    if before is .Some(b) {
+        first = false
+        elapsed = std.num.max(now.at_ns - std.num.min(b.at_ns, now.at_ns), 1)
+        for p in b.processes { let _ = previous.put(p.pid, p.cpu_ns) }
+    }
+    let index: Map<str, u64> = Map.new()
+    let apps: Vec<AppUse> = []
+    for p in now.processes {
+        // Chrome se ejecuta desde una copia temporal para poder actualizarse: va con su app por el nombre.
+        let bundle = bundle_of(p.path)
+        if bundle.is_none() {
+            let name = leaf(p.path)
+            for r in running { if r.name == name { bundle = .Some(r.bundle.clone()); break } }
+        }
+        let key = if bundle is .Some(b) { b.clone() } else { p.path.clone() }
+        let at = index.get_cloned_str(key) ?? apps.len()
+        if at == apps.len() {
+            // /usr/local y /opt son de Homebrew y de lo que instalas tú, no de macOS.
+            let system = (under(p.path, "/System") || under(p.path, "/usr") || under(p.path, "/bin") || under(p.path, "/sbin")) && !under(p.path, "/usr/local")
+            let app = AppUse { name: stem(key), path: key.clone(), kind: if system { .System } else { .Background }, started: p.started }
+            if bundle.is_some() {
+                for r in running { if r.bundle == key { app.name = r.name.clone(); app.kind = r.kind; app.pid = .Some(r.pid); break } }
+            }
+            apps.push(move app)
+            let _ = index.put(move key, at)
+        }
+        let old = previous.get_cloned(p.pid)
+        let spent = if old is .Some(ns) { p.cpu_ns - std.num.min(ns, p.cpu_ns) } else if first { 0 } else { std.num.min(p.cpu_ns, elapsed) }
+        apps[at].cpu_now = apps[at].cpu_now + spent.to_f64() / elapsed.to_f64() * 100.0
+        apps[at].processes = apps[at].processes + 1
+        apps[at].memory = apps[at].memory + p.memory
+        apps[at].cpu_ns = apps[at].cpu_ns + p.cpu_ns
+        apps[at].written = apps[at].written + p.written
+        apps[at].started = std.num.min(apps[at].started, p.started)
+    }
+    apps
+}
+
+/// Memoria física del equipo y la que macOS sacó a disco porque no alcanzaba.
+pub fn memory() -> (u64, u64) needs { Mac } {
+    let total: Vec<u8> = Vec.filled(8, 0u8)
+    let swap: Vec<u8> = Vec.filled(32, 0u8)
+    let size: u64 = 8
+    if c_path("hw.memsize") is .Some(name) { let _ = Mac.sysctlbyname(name, mut total, mut size, .None, 0) }
+    size = 32
+    if c_path("vm.swapusage") is .Some(name) { let _ = Mac.sysctlbyname(name, mut swap, mut size, .None, 0) }
+    (std.bytes.load_u64_le(total, 0), std.bytes.load_u64_le(swap, 16))
+}
