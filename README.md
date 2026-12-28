@@ -30,7 +30,7 @@ Es una versión temprana y se ofrece sin garantías. Ten una copia de seguridad 
 
 Necesitas un Mac con Apple Silicon (M1 o posterior) y macOS 15 o más nuevo.
 
-1. Descarga el `.dmg` y arrastra Akaname a **Aplicaciones**. No la abras desde el `.dmg`: el permiso del disco no funcionaría bien.
+1. Descarga el `.dmg` de la [última versión](https://github.com/enderdev01/akaname/releases/latest) y arrastra Akaname a **Aplicaciones**. No la abras desde el `.dmg`: el permiso del disco no funcionaría bien.
 2. Ábrela. macOS avisará de que no puede verificarla, porque **no está firmada con una cuenta de pago de Apple**. Cierra el aviso.
 3. Ve a **Ajustes del Sistema › Privacidad y seguridad**, baja hasta el final, pulsa **Abrir igualmente** y confirma. [Así lo explica Apple](https://support.apple.com/en-us/102445).
 4. Pulsa **Dar acceso** y arrastra el icono a la lista. Sin ese permiso también funciona, pero no ve todas las carpetas.
@@ -43,14 +43,18 @@ Junto al `.dmg` hay un `.sha256` para comprobar la descarga con `shasum -a 256 -
 
 Necesitas Windows 11 de 64 bits. No pide ser administrador.
 
-- **Sin instalar:** descarga [`windows/Akaname.exe`](windows/Akaname.exe) y ábrelo.
-- **Instalado para tu cuenta:** deja `Akaname.exe` e `instalar.ps1` juntos y ejecuta `powershell -ExecutionPolicy Bypass -File instalar.ps1`. Sale en el menú Inicio y se quita desde **Configuración › Aplicaciones**.
+- **Sin instalar:** descarga el `.exe` de la [última versión](https://github.com/enderdev01/akaname/releases/latest) y ábrelo.
+- **Instalado para tu cuenta:** descarga `Akaname.exe` e `instalar.ps1` de la carpeta [`windows`](windows), déjalos juntos y ejecuta `powershell -ExecutionPolicy Bypass -File instalar.ps1`. Sale en el menú Inicio y se quita desde **Configuración › Aplicaciones**.
 
 El `.exe` no está firmado: la primera vez Windows avisa de «editor desconocido».
 
 ![Confirmación antes de limpiar, en Windows](docs/windows.png)
 
 En Windows, desinstalar abre el desinstalador del propio programa. No se tocan `AppData\Roaming`, los datos de Microsoft ni lo que esté en OneDrive.
+
+## Ideas y fallos
+
+Abre un [issue](https://github.com/enderdev01/akaname/issues). Di qué versión y qué sistema usas, y qué esperabas que pasara. No se aceptan pull requests: los cambios los hago yo.
 
 ## Compilarla
 
@@ -63,3 +67,7 @@ Está escrita en [Blood](https://github.com/anomalyco/blood) 0.0.25.
 ```
 
 En Windows: `.\windows\compilar.ps1`. Los detalles están en [WINDOWS.md](WINDOWS.md).
+
+## Licencia
+
+Akaname es gratis, pero no es de código abierto. Puedes usarla y leer su código; no puedes redistribuirla ni publicar versiones derivadas. Los detalles están en [LICENSE](LICENSE), y las licencias de terceros en [AVISOS.txt](AVISOS.txt).
