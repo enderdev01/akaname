@@ -171,7 +171,7 @@ fn capture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, folder: str, mu
         6 => { s.look = Scheme.new(!s.look.dark); s.apply(.Show { screen: .Home }) }
         7 => s.apply(.Show { screen: .Explore })
         8 => s.apply(.Show { screen: .Dev })
-        9 => { s.look = Scheme.new(!s.look.dark); s.full_access = false; s.apply(.Tour { step: 0 }) }
+        9 => { s.look = Scheme.new(!s.look.dark); s.full_access = std.os.windows(); s.apply(.Tour { step: 0 }) }
         10 | 11 | 12 | 13 => s.apply(.Tour { step: shot - 9 })
         15 => { s.apply(.Cancel); s.apply(.Start) }
         16 => s.apply(.Open { path: dev })

@@ -200,8 +200,11 @@ fn promises(mut v: ui.View<Msg>, s: State, w: f32) {
     let moved = if std.os.windows() { "Instaladores y lo que elijas en el mapa. Puedes recuperarlos." } else { "Apps, instaladores y lo que elijas en el mapa. Puedes recuperarlos." }
     fact(mut v, s, w, "exclamationmark.triangle", s.look.warning, "Se borra para siempre", "Dependencias, compilaciones y cachés. Se vuelven a generar.")
     fact(mut v, s, w, "trash", s.look.text, "Va a la Papelera", moved)
-    fact(mut v, s, w, "checkmark.circle.fill", light(0.36), "No se toca", "Lo que usa una app abierta o cambió después de preguntarte.")
+    fact(mut v, s, w, "checkmark.circle.fill", done_tint(s.look), "No se toca", "Lo que usa una app abierta o cambió después de preguntarte.")
 }
+
+/// Verde. En Windows el visto es un trazo fino, sin círculo: en claro no se vería.
+fn done_tint(l: Scheme) -> ui.Color { if std.os.windows() && !l.dark { l.text } else { light(0.36) } }
 
 /// Icono, nombre y una frase.
 fn fact(mut v: ui.View<Msg>, s: State, w: f32, symbol: str, tint: ui.Color, title: str, why: str) {
@@ -230,7 +233,7 @@ fn permission(mut v: ui.View<Msg>, s: State, key: str, w: f32, symbol: str, titl
         if granted {
             v.stack("listo", fixed(76.0, 20.0)) { mut v => write(mut v, if std.os.windows() { "Listo" } else { "Concedido" }, 76.0, 2.0, 76.0, 12.5, MEDIUM, l.text, RIGHT) }
             gap_w(mut v, "g", 6.0)
-            icon(mut v, "ok", "checkmark.circle.fill", 15.0, light(0.36))
+            icon(mut v, "ok", "checkmark.circle.fill", 15.0, done_tint(l))
         } else { button(mut v, s, "abrir", "Dar acceso", true, true, move msg) }
     }
 }
