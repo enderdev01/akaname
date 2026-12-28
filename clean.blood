@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Todo lo que destruye algo pasa por este archivo. Cada función devuelve el motivo si no se pudo.
 

@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 test "los pesos se leen como en el Finder" {
     if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.

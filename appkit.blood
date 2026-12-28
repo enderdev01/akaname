@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Lo que solo AppKit sabe: Papelera, apps abiertas, a qué app pertenece una caché.
 

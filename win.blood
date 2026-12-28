@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Windows, por medio de `win.c`, que solo mira, y `win_do.c`, que cambia cosas y solo se usa desde `clean.blood` y `quit_app`.
 //

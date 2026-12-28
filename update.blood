@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Cada cambio del estado. Nunca borra: solo prepara el `Job` que lo hará tras confirmar.
 

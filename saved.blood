@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Discos conectados, lista de una carpeta y análisis guardado para abrir al instante.
 
@@ -48,7 +48,7 @@ pub fn listing(path: str, known: Node, measuring: bool) -> Vec<Node> needs { Mac
     rows
 }
 
-const FORMAT: str = "limpiab1"
+const FORMAT: str = "akaname1"
 /// Durante este tiempo el análisis guardado vale sin volver a medir.
 const RECENT_SECONDS: u64 = 600
 

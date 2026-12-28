@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Recorre un disco en paralelo con `getattrlistbulk`: una llamada trae nombre, tamaño y fecha de muchos archivos.
 

@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Qué se puede quitar en Windows y con qué prueba. Se permite por lista: lo que no se conoce, se queda.
 // Aquí no se borra nada; `clean.blood` vuelve a preguntar a estas reglas justo antes de hacerlo.

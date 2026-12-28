@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // El mapa de cuadros: cada carpeta ocupa un área igual a su peso, con las suyas dentro.
 

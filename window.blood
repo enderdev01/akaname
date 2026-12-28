@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // La ventana: reparte los mensajes, lanza lo lento en otros hilos y recoge lo que terminó.
 

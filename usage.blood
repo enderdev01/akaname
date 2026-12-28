@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Cuánto usa cada app: ahora, entre dos muestras, y en total desde que se abrió.
 // macOS lleva la cuenta por proceso; no hace falta dejar nada corriendo de fondo.

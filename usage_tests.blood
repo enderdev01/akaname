@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 fn proc(pid: i32, path: str, cpu_s: u64, memory: u64) -> Process {
     Process { pid, path: path.clone(), cpu_ns: cpu_s * 1000000000, memory, started: 1000 + pid.to_u64(), written: 0 }
