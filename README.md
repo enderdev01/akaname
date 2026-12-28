@@ -1,0 +1,52 @@
+# Akaname
+
+Un limpiador de disco gratuito para Mac, pensado para quienes programan. Te enseña en qué se va el espacio y borra solo lo que se puede volver a generar.
+
+El *akaname* es un espíritu de los cuentos japoneses que sale de noche a lamer la mugre. Este se ocupa de tu `node_modules`.
+
+![Mapa del disco por carpetas](docs/inicio.png)
+
+## Qué hace
+
+- **Mapa del disco** que se va llenando mientras analiza, con un color por carpeta.
+- **Desarrollo:** `node_modules`, `target`, `.next` y cachés de herramientas. Propone los proyectos que llevas tiempo sin tocar.
+- **Basura:** cachés de apps, registros, instaladores usados y la Papelera.
+- **Desinstalar apps** junto con los datos que dejan.
+- **Recursos:** qué programas usan más procesador y memoria.
+
+![Limpieza de proyectos](docs/desarrollo.png)
+
+## Antes de borrar
+
+- Siempre pregunta, y muestra qué va a borrar y cuánto pesa.
+- **Lo que se vuelve a generar** (dependencias, compilaciones, cachés) se borra para siempre.
+- **Apps, instaladores y lo que elijas en el mapa** van a la Papelera, y puedes recuperarlos hasta que la vacíes.
+- Si algo cambió después de preguntarte, o la app está abierta, no lo toca.
+- No se conecta a internet: nada sale de tu Mac.
+
+Es una versión temprana y se ofrece sin garantías. Ten una copia de seguridad de lo importante.
+
+## Instalar
+
+Necesitas un Mac con Apple Silicon (M1 o posterior) y macOS 15 o más nuevo.
+
+1. Descarga el `.dmg` y arrastra Akaname a **Aplicaciones**. No la abras desde el `.dmg`: el permiso del disco no funcionaría bien.
+2. Ábrela. macOS avisará de que no puede verificarla, porque **no está firmada con una cuenta de pago de Apple**. Cierra el aviso.
+3. Ve a **Ajustes del Sistema › Privacidad y seguridad**, baja hasta el final, pulsa **Abrir igualmente** y confirma. [Así lo explica Apple](https://support.apple.com/en-us/102445).
+4. Pulsa **Dar acceso** y arrastra el icono a la lista. Sin ese permiso también funciona, pero no ve todas las carpetas.
+
+Al instalar una versión nueva, macOS puede volver a pedirte el permiso. Si Akaname ya sale en la lista y no funciona, quítala con «−» y arrástrala otra vez.
+
+Junto al `.dmg` hay un `.sha256` para comprobar la descarga con `shasum -a 256 -c`.
+
+## Compilarla
+
+Está escrita en [Blood](https://github.com/anomalyco/blood) 0.0.25.
+
+```sh
+./check.sh     # revisa el código y pasa las pruebas
+./build.sh     # deja la app en build/Akaname.app
+./release.sh   # arma el .dmg
+```
+
+La versión de Windows está en desarrollo: [WINDOWS.md](WINDOWS.md).
