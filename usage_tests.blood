@@ -50,3 +50,8 @@ test "AppKit dice qué apps hay abiertas" {
         assert app_for("com.no.existe.jamas").is_none()
     }
 }
+
+test "la memoria se cuenta de 1024 en 1024" {
+    std.r#test.assert_eq("equipo", memory_size(34359738368), "32.0 GB")
+    std.r#test.assert_eq("app", memory_size(1572864), "1.5 MB")
+}

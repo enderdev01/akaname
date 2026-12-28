@@ -12,19 +12,22 @@ fn one_decimal(value: u64, unit: u64) -> str {
 
 /// 1 GB son mil millones de bytes. El Explorador cuenta de 1024 en 1024 y aun así escribe «GB»: ahí se hace igual.
 pub fn size(bytes: u64) -> str {
-    if std.os.windows() {
-        let (kb, mb, gb, tb): (u64, u64, u64, u64) = (1024, 1048576, 1073741824, 1099511627776)
-        if bytes < kb { return "$bytes B" }
-        if bytes < mb { return "${(bytes + kb / 2) / kb} KB" }
-        if bytes < gb { return "${one_decimal(bytes, mb)} MB" }
-        if bytes < tb { return "${one_decimal(bytes, gb)} GB" }
-        return "${one_decimal(bytes, tb)} TB"
-    }
+    if std.os.windows() { return memory_size(bytes) }
     if bytes < 1000 { return "$bytes B" }
     if bytes < 1000000 { return "${(bytes + 500) / 1000} KB" }
     if bytes < 1000000000 { return "${one_decimal(bytes, 1000000)} MB" }
     if bytes < 1000000000000 { return "${one_decimal(bytes, 1000000000)} GB" }
     "${one_decimal(bytes, 1000000000000)} TB"
+}
+
+/// La memoria se vende y se cuenta de 1024 en 1024: un Mac de 32 GB tiene 34 359 738 368 bytes.
+pub fn memory_size(bytes: u64) -> str {
+    let (kb, mb, gb, tb): (u64, u64, u64, u64) = (1024, 1048576, 1073741824, 1099511627776)
+    if bytes < kb { return "$bytes B" }
+    if bytes < mb { return "${(bytes + kb / 2) / kb} KB" }
+    if bytes < gb { return "${one_decimal(bytes, mb)} MB" }
+    if bytes < tb { return "${one_decimal(bytes, gb)} GB" }
+    "${one_decimal(bytes, tb)} TB"
 }
 
 /// 1250787 como «1 250 787», con espacios que no se cortan.

@@ -585,7 +585,10 @@ fn resources(mut v: ui.View<Msg>, s: State) {
     }
     let card_w = std.f32.floor((w - 2.0 * GAP) / 3.0)
     v.row("tarjetas", ui.Box { gap: GAP }) { mut v =>
-        card(mut v, s, "memoria", card_w, "Memoria", "${size(memory)} de ${size(s.ram)}", if s.swap > 0 { "y ${size(s.swap)} pasaron al disco (swap)" } else { "Nada pasó al disco" }, .None, false, .None)
+        // En macOS lo de cada app incluye lo que pasó al disco: la suma puede superar la memoria que tienes.
+        let (used, note) = if std.os.windows() { ("${memory_size(memory)} de ${memory_size(s.ram)}", if s.swap > 0 { "y ${memory_size(s.swap)} pasaron al disco (swap)" } else { "Nada pasó al disco" }) }
+            else { ("${memory_size(memory)} en apps", if s.swap > 0 { "RAM ${memory_size(s.ram)}, swap ${memory_size(s.swap)}" } else { "RAM ${memory_size(s.ram)}, sin swap" }) }
+        card(mut v, s, "memoria", card_w, "Memoria", used, note, .None, false, .None)
         card(mut v, s, "cpu", card_w, "CPU", "${(cpu / s.cores.to_f64() + 0.5).to_u64()} % en uso", "Entre los ${s.cores} núcleos", .None, false, .None)
         card(mut v, s, "apps", card_w, "Apps", "$open abiertas", "${s.apps.len() - open} en segundo plano, $processes procesos", .None, false, .None)
     }
@@ -637,7 +640,7 @@ fn app_row(mut v: ui.View<Msg>, s: State, a: AppUse, top: f64, w: f32) {
         let share = if top > 0.0 { (metric(a, s.sort) / top).to_f32() } else { 0.0 }
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(48.0, 41.0, std.num.max((w - 60.0) * share, 2.0), 2.0), radius: 1.0, fill: l.outline })
         write(mut v, cpu, w - 12.0 - 2.0 * COLUMN, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
-        write(mut v, size(a.memory), w - 24.0 - COLUMN, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
+        write(mut v, memory_size(a.memory), w - 24.0 - COLUMN, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
         write(mut v, total, w - 12.0, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
         let kind = match a.kind { .Window => "Abierta", .MenuBar => "En la barra de menús", .Background => "En segundo plano", .System => if std.os.windows() { "Parte de Windows" } else { "Servicio de macOS" } }
         let many = if a.processes > 1 { ", ${a.processes} procesos" } else { "" }
@@ -646,7 +649,7 @@ fn app_row(mut v: ui.View<Msg>, s: State, a: AppUse, top: f64, w: f32) {
         write(mut v, "$kind desde hace ${duration(age)}$many", 48.0, 23.0, room, 12.0, REGULAR, over(l.muted, l.text, 0.2), LEFT)
         // Solo las apps tienen icono propio; el genérico de ejecutable no dice nada.
         if a.path.ends_with(".app") { app_icon(mut v, a.path, 1.0) } else { glyph(mut v, s, if a.kind == AppKind.System { "memorychip" } else if std.os.windows() && is_open(a) { "display" } else { "terminal" }) }
-        spoken(mut v, "${a.name}, CPU $cpu, ${size(a.memory)}, $total")
+        spoken(mut v, "${a.name}, CPU $cpu, ${memory_size(a.memory)}, $total")
     }
     v.on_input { move e =>
         match e.kind {
