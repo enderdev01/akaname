@@ -6,7 +6,9 @@ param(
     [string]$Menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
     [string]$Datos = "$env:LOCALAPPDATA\dev.onilabs.akaname",
     # Para probarlo en una carpeta temporal.
-    [switch]$SinRegistro
+    [switch]$SinRegistro,
+    # Abre la app al terminar.
+    [switch]$Abrir
 )
 $ErrorActionPreference = 'Stop'
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.onilabs.akaname'
@@ -45,3 +47,4 @@ if (-not $SinRegistro) {
     Set-ItemProperty $key NoRepair 1 -Type DWord
 }
 "Akaname está en $Destino y en el menú Inicio."
+if ($Abrir) { Start-Process -FilePath "$Destino\Akaname.exe" -WorkingDirectory $Destino }

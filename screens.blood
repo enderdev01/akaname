@@ -116,9 +116,10 @@ fn welcome(mut v: ui.View<Msg>, s: State) {
         centered(mut v, "cuento", story, 380.0, 13.5, body)
         gap_h(mut v, "c", 22.0)
         v.col("pasos", ui.Box { style: late, w: .Fixed { pt: w }, align: .Center }) { mut v =>
-            // Windows no tiene ese permiso: se empieza sin más.
-            if !std.os.windows() { permission(mut v, s, "disco", w, "internaldrive", "Acceso total al disco", if s.full_access { "Ya puede ver todas tus carpetas." } else { "Se abre Ajustes y arrastras el icono a la lista." }, s.full_access, .GiveAccess)
-            gap_h(mut v, "f", 20.0) }
+            // Windows no tiene ese permiso: se dice, para que nadie lo busque.
+            if std.os.windows() { permission(mut v, s, "disco", w, "internaldrive", "No hay permisos que dar", "Funciona con tu cuenta, sin ser administrador.", true, .Start) }
+            else { permission(mut v, s, "disco", w, "internaldrive", "Acceso total al disco", if s.full_access { "Ya puede ver todas tus carpetas." } else { "Se abre Ajustes y arrastras el icono a la lista." }, s.full_access, .GiveAccess) }
+            gap_h(mut v, "f", 20.0)
             button(mut v, s, "empezar", if s.full_access { "Empezar" } else { "Empezar sin permiso" }, s.full_access, true, .Start)
         }
     }
@@ -137,7 +138,7 @@ fn permission(mut v: ui.View<Msg>, s: State, key: str, w: f32, symbol: str, titl
         icon(mut v, "i", symbol, 18.0, l.text)
         v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
         if granted {
-            v.stack("listo", fixed(76.0, 20.0)) { mut v => write(mut v, "Concedido", 76.0, 2.0, 76.0, 12.5, MEDIUM, l.text, RIGHT) }
+            v.stack("listo", fixed(76.0, 20.0)) { mut v => write(mut v, if std.os.windows() { "Listo" } else { "Concedido" }, 76.0, 2.0, 76.0, 12.5, MEDIUM, l.text, RIGHT) }
             gap_w(mut v, "g", 6.0)
             icon(mut v, "ok", "checkmark.circle.fill", 15.0, light(0.36))
         } else { button(mut v, s, "abrir", "Dar acceso", true, true, move msg) }

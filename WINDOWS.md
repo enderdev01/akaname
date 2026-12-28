@@ -35,7 +35,7 @@ Las cuatro fases están escritas, con Blood 0.0.25, Clang 23 y Windows 11 (28 de
 
 - `.\windows\compilar.ps1` revisa, prueba y deja `windows\Akaname.exe`, con icono y descripción. Firma si encuentra un certificado de firma de código.
 - `.\windows\icono.ps1` rehace `Akaname.ico` a partir de `Akaname.icns`.
-- `windows\instalar.ps1` lo instala solo para tu cuenta, sin administrador, con acceso en el menú Inicio y entrada en Aplicaciones. `-Quitar` lo desinstala.
+- `windows\Instalar.cmd`, con doble clic, llama a `instalar.ps1` y abre la app. Lo instala solo para tu cuenta, sin administrador, con acceso en el menú Inicio y entrada en Aplicaciones. `-Quitar` lo desinstala.
 
 ### Pendiente
 
