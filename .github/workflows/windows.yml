@@ -45,7 +45,11 @@ jobs:
         run: blood pkg fetch
 
       - name: Revisar, probar y compilar
-        run: .\windows\compilar.ps1
+        run: |
+          "Carpeta temporal: $env:TEMP"
+          # Aquí llega como «RUNNER~1», y Akaname no borra en rutas abreviadas. En un PC normal van enteras.
+          $env:TEMP = $env:TMP = "$env:USERPROFILE\AppData\Local\Temp"
+          .\windows\compilar.ps1
 
       - name: Armar los archivos
         run: |
