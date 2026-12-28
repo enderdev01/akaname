@@ -41,6 +41,9 @@ jobs:
           & $file -Version $env:BLOOD_VERSION -ExpectedSha256 $env:BLOOD_SHA256
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
 
+      - name: Traer los paquetes fijados en package.lock
+        run: blood pkg fetch
+
       - name: Revisar, probar y compilar
         run: .\windows\compilar.ps1
 
