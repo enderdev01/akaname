@@ -4,6 +4,10 @@ Un limpiador de disco gratuito para Mac y Windows, pensado para quienes programa
 
 El *akaname* es un espíritu de los cuentos japoneses que sale de noche a lamer la mugre. Este se ocupa de tu `node_modules`.
 
+[![Tráiler de Akaname: 44 segundos](docs/trailer.jpg)](https://github.com/enderdev01/akaname/releases/download/v0.1.1/Akaname-trailer-1080p.mp4)
+
+[Descarga el tráiler](https://github.com/enderdev01/akaname/releases/download/v0.1.1/Akaname-trailer-1080p.mp4) (44 segundos, 30 MB).
+
 ![Mapa del disco por carpetas](docs/inicio.png)
 
 ## Qué hace
