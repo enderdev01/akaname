@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 /// Sin argumentos abre la app.
 /// `--medir CARPETA` mide sin ventana, para comparar con la versión en Rust.

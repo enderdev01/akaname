@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Estado de la ventana. Dibujar solo lee; todo cambio entra por `update`, y lo lento sale como `Job` hacia otro hilo.
 

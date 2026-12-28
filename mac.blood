@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 /// Llamadas de macOS que la librería de Blood no trae. Tamaños y posiciones comprobados con el SDK.
 pub shareable extern service Mac {

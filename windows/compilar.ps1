@@ -10,7 +10,7 @@ if (-not $SinPruebas) {
     blood test; if ($LASTEXITCODE) { throw 'Las pruebas fallaron' }
 }
 $exe = "$PSScriptRoot\Akaname.exe"
-blood build limpia_blood.main --release -o $exe; if ($LASTEXITCODE) { throw 'La compilación falló' }
+blood build akaname.main --release -o $exe; if ($LASTEXITCODE) { throw 'La compilación falló' }
 $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object NotAfter -gt (Get-Date) | Select-Object -First 1
 if ($cert) { Set-AuthenticodeSignature $exe $cert -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com | Out-Null }
 else { Write-Warning 'Sin certificado: Windows avisará de «editor desconocido» la primera vez que se abra.' }

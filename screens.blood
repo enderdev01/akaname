@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Lo que se ve. Solo lee el estado; cada acción sale como mensaje.
 

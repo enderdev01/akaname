@@ -1,4 +1,4 @@
-namespace limpia_blood
+namespace akaname
 
 // Qué se puede borrar y con qué prueba. El escaneo propone con estas reglas y el borrado las vuelve a comprobar.
 
