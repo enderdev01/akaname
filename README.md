@@ -44,7 +44,7 @@ Junto al `.dmg` hay un `.sha256` para comprobar la descarga con `shasum -a 256 -
 Necesitas Windows 11 de 64 bits. No pide ser administrador ni hay permisos que dar. Unas pocas carpetas de Windows y de otras cuentas no se pueden leer, y salen como «Sin acceso».
 
 - **Sin instalar:** descarga el `.exe` de la [última versión](https://github.com/enderdev01/akaname/releases/latest) y ábrelo.
-- **Instalado para tu cuenta:** descarga la carpeta [`windows`](windows) y haz doble clic en `Instalar.cmd`. Al terminar se abre sola. Sale en el menú Inicio y se quita desde **Configuración › Aplicaciones**.
+- **Instalado para tu cuenta:** descarga el `.zip` de Windows, descomprímelo entero y haz doble clic en `Instalar.cmd`. Al terminar se abre sola. Sale en el menú Inicio y se quita desde **Configuración › Aplicaciones**.
 
 El `.exe` no está firmado: la primera vez Windows avisa de «editor desconocido».
 
