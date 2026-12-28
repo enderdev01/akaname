@@ -40,6 +40,10 @@ pub enum Msg {
     Watch
     /// Cierra la bienvenida.
     Start
+    /// Va a un paso de la bienvenida; desde la barra lateral la vuelve a abrir.
+    Tour { step: u64 }
+    /// Quita las pistas sobre el mapa.
+    EndTips
     Quit { pid: i32 }
     Stop
     CloseNotice
@@ -161,8 +165,13 @@ pub struct State {
     real: bool,
     full_access: bool,
     look: Scheme,
-    /// Primera vez que se abre: explica los permisos antes de medir nada.
+    /// Primera vez que se abre: explica la app y los permisos antes de medir nada.
     welcome: bool = false,
+    /// Paso de la bienvenida, de 0 a `LAST_STEP`, y cuándo se llegó a él.
+    step: u64 = 0,
+    step_at: u64 = 0,
+    /// Pista sobre la app de verdad: 1 haz clic, 2 clic derecho, 3 el menú. 0, ninguna. Cada una pasa al hacer lo que pide.
+    tip: u64 = 0,
     screen: Screen = .Home,
     w: f32 = 1180.0,
     h: f32 = 780.0,
@@ -227,9 +236,16 @@ pub fn State.new(home: str, real: bool, move disks: Vec<Disk>, full_access: bool
         s.disks.push(DiskState { disk: move d, saved: file })
     }
     s.welcome = real && !exists(greeted(home))
+    // macOS reinicia la app al dar el permiso: quien ya lo dio sigue donde estaba, al final.
+    if s.welcome && full_access && !std.os.windows() { s.step = LAST_STEP }
     if !s.welcome { s.scan() }
     s
 }
+
+const LAST_STEP: u64 = 4
+
+/// El disco ya se midió o se está midiendo: la bienvenida es un repaso.
+pub fn State.begun(s: State) -> bool { s.disks[s.current].measured || s.disks[s.current].scanning }
 
 /// Existe cuando ya se vio la bienvenida.
 fn greeted(home: str) -> str { if std.os.windows() { "$home/AppData/Local/$APP_ID/bienvenida" } else { "$home/Library/Application Support/$APP_ID/bienvenida" } }
@@ -325,6 +341,12 @@ pub fn State.columns(s: State) -> u64 {
 }
 
 pub fn State.list_w(s: State) -> f32 { std.num.max(std.num.min(s.content_w() * 0.36, 400.0), 280.0) }
+
+/// Esquina del mapa en la ventana.
+pub fn State.map_at(s: State) -> (f32, f32) {
+    let (w, h) = s.map_size()
+    (s.w - 20.0 - w, s.h - s.status_h() - 18.0 - h)
+}
 
 /// Tamaño del mapa en la pantalla actual.
 pub fn State.map_size(s: State) -> (f32, f32) {

@@ -273,3 +273,27 @@ test "el avance sigue al reloj y nunca retrocede" {
         assert s.share == last
     }
 }
+
+test "la bienvenida avanza, se salta y al repasarla no vuelve a medir" {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        sample_home(home)?
+        // `real` solo decide aquí si es la primera vez: no se ejecuta ningún trabajo.
+        let first = State.new(home, true, [Disk { name: "Macintosh HD", mount: home.clone(), total: 494000000000, free: 15000000000 }], false, Scheme.new(true))
+        assert first.welcome && first.step == 0 && first.jobs.is_empty()
+        first.apply(.Tour { step: 99 })
+        assert first.welcome && first.step == LAST_STEP && first.jobs.is_empty()
+        if !std.os.windows() {
+            let back = State.new(home, true, [Disk { name: "Macintosh HD", mount: home.clone(), total: 494000000000, free: 15000000000 }], true, Scheme.new(true))
+            assert back.welcome && back.step == LAST_STEP
+        }
+        let s = app(home)
+        settle(mut s)
+        s.apply(.Tour { step: 0 })
+        assert s.welcome
+        s.apply(.Start)
+        assert !s.welcome && s.jobs.is_empty()
+    }
+}

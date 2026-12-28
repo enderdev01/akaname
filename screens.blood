@@ -26,7 +26,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         } }
         if s.menu is .Some(m) { menu(mut v, s, m) }
-        else if s.ask.is_none() { tooltip(mut v, s) }
+        else if s.ask.is_none() && s.tip == 0 { tooltip(mut v, s) }
+        if s.tip > 0 && s.ask.is_none() && !s.welcome { tip(mut v, s) }
         if s.ask is .Some(q) { dialog(mut v, s, q) }
     }
     v.key(.Char { ch: 91u32 }, ui.Mods { cmd: true }, .Back)
@@ -65,6 +66,13 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
             }
             button(mut v, s, "analizar", "Volver a analizar", false, true, .Scan)
         }
+        gap_h(mut v, "antes de ayuda", 6.0)
+        let style = row_style(mut v, s, l.surface, false, 7.0)
+        v.stack("ayuda", ui.Box { style, ..fixed(NAV, 26.0) }) { mut v =>
+            v.on_click(.Tour { step: 0 })
+            write(mut v, "Cómo funciona", 2.0, 5.0, NAV - 4.0, 12.0, REGULAR, l.muted, LEFT)
+            spoken(mut v, "Cómo funciona")
+        }
     } }
 }
 
@@ -95,34 +103,116 @@ fn nav(mut v: ui.View<Msg>, s: State, screen: Screen, symbol: str, label: str, b
 
 // ---- Inicio
 
-/// Primera vez: quién es, el único permiso que necesita y a empezar.
+/// Primera vez: quién es, cómo se usa en tres pasos y el único permiso que necesita. Se repasa desde la barra lateral.
 fn welcome(mut v: ui.View<Msg>, s: State) {
     let l = s.look
     let w: f32 = 460.0
-    let age: f32 = if s.still { 60.0 } else { ((v.now_ns - std.num.min(s.born, v.now_ns)) / 1000000 % 3600000).to_f32() / 1000.0 }
-    // El texto y la tarjeta llegan después del personaje, en tres tiempos.
-    let title = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(28.0, SEMIBOLD) }, color: .Some(l.text), opacity: arrive(age, 0.25) })
-    let body = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(13.5, REGULAR) }, color: .Some(l.muted), opacity: arrive(age, 0.35) })
-    let late = v.style(ui.Style { opacity: arrive(age, 0.5), group_opacity: age < 1.0 })
-    let (heading, story) = if std.os.windows() { ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este deja limpio tu PC. Nada se borra sin preguntarte y nada sale de aquí.") }
-        else if s.full_access { ("Todo listo", "$NAME ya puede ver todo tu disco. Nada se borra sin preguntarte y nada sale de tu Mac.") }
-        else { ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este deja limpio tu Mac.") }
+    let age = since(v.now_ns, s.born, s.still)
+    // Cada paso aparece al llegar a él: primero el dibujo, luego el texto.
+    let fresh = since(v.now_ns, s.step_at, s.still)
+    let title = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(26.0, SEMIBOLD) }, color: .Some(l.text), opacity: arrive(fresh, 0.05) })
+    let body = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(13.5, REGULAR) }, color: .Some(l.muted), opacity: arrive(fresh, 0.12) })
+    let shown = v.style(ui.Style { opacity: arrive(fresh, 0.0), group_opacity: fresh < 0.6 })
+    let device = if std.os.windows() { "PC" } else { "Mac" }
+    let last = s.step == LAST_STEP
+    let (heading, story) = match s.step {
+        0 => ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este encuentra lo que llena tu $device y te ayuda a quitarlo.")
+        1 => ("Mira en qué se va el espacio", "Cada color es una carpeta y cada cuadro, lo que pesa. Haz clic para entrar y clic derecho para ver qué puedes hacer.")
+        2 => ("Cuatro sitios donde mirar", "Están en la barra lateral. Desarrollo y Basura ya traen marcado lo que conviene quitar.")
+        3 => ("Nada se borra sin preguntarte", "Antes de aceptar ves la lista y cuánto pesa. Vaciar la Papelera tampoco se puede deshacer.")
+        _ => if s.full_access { ("Todo listo", "$NAME ya puede ver tu disco. Funciona sin internet: nada sale de tu $device.") }
+            else { ("Solo falta un permiso", "Sin él, macOS le esconde parte de tu disco. Funciona sin internet: nada sale de tu $device.") }
+    }
     v.col("bienvenida", ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h }, align: .Center, justify: .Center }) { mut v =>
-        v.stack("akaname", fixed(w, 190.0)) { mut v => creature(mut v, s, w, age, s.full_access) }
-        v.decorative()
-        gap_h(mut v, "a", 16.0)
+        // Todos los pasos miden lo mismo: los botones no se mueven al avanzar.
+        v.col("dibujo ${s.step}", ui.Box { style: shown, justify: .End, ..fixed(w, if last { 190.0 } else { FIGURE }) }) { mut v =>
+            if s.step == 1 { sample_map(mut v, s, w) }
+            else if s.step == 2 { places(mut v, s, w) }
+            else if s.step == 3 { promises(mut v, s, w) }
+            else {
+                v.stack("akaname", fixed(w, 190.0)) { mut v => creature(mut v, s, w, age, last && s.full_access) }
+                v.decorative()
+            }
+        }
+        gap_h(mut v, "a", 14.0)
         v.text("titulo", heading, title)
         gap_h(mut v, "b", 8.0)
-        centered(mut v, "cuento", story, 380.0, 13.5, body)
-        gap_h(mut v, "c", 22.0)
-        v.col("pasos", ui.Box { style: late, w: .Fixed { pt: w }, align: .Center }) { mut v =>
+        v.col("texto", ui.Box { align: .Center, ..fixed(w, 56.0) }) { mut v => centered(mut v, "cuento", story, 420.0, 13.5, body) }
+        if last {
             // Windows no tiene ese permiso: se dice, para que nadie lo busque.
             if std.os.windows() { permission(mut v, s, "disco", w, "internaldrive", "No hay permisos que dar", "Funciona con tu cuenta, sin ser administrador.", true, .Start) }
             else { permission(mut v, s, "disco", w, "internaldrive", "Acceso total al disco", if s.full_access { "Ya puede ver todas tus carpetas." } else { "Se abre Ajustes y arrastras el icono a la lista." }, s.full_access, .GiveAccess) }
-            gap_h(mut v, "f", 20.0)
-            button(mut v, s, "empezar", if s.full_access { "Empezar" } else { "Empezar sin permiso" }, s.full_access, true, .Start)
+        }
+        gap_h(mut v, "c", 18.0)
+        v.row("pasos", ui.Box { align: .Center, ..fixed(w, 32.0) }) { mut v =>
+            for i in 0..LAST_STEP + 1 {
+                let here = i == s.step
+                let x = w / 2.0 - 34.0 + 14.0 * i.to_f32()
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(if here { x - 4.0 } else { x }, 13.0, if here { 14.0 } else { 6.0 }, 6.0), radius: 3.0, fill: if here { l.text } else { l.outline } })
+            }
+            if s.step == 0 { button(mut v, s, "saltar", "Saltar", false, true, .Tour { step: LAST_STEP }) }
+            else { button(mut v, s, "volver", "Atrás", false, true, .Tour { step: s.step - 1 }) }
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            if !last { button(mut v, s, "seguir", if s.step == 0 { "Ver cómo funciona" } else { "Siguiente" }, true, true, .Tour { step: s.step + 1 }) }
+            else { button(mut v, s, "empezar", if s.begun() { "Cerrar" } else if s.full_access { "Empezar" } else { "Empezar sin permiso" }, s.full_access, true, .Start) }
         }
     }
+}
+
+/// Alto del dibujo de cada paso; en el último cede sitio a la tarjeta del permiso.
+const FIGURE: f32 = 250.0
+
+/// Segundos desde `from`; sin animaciones, como si ya hubiera pasado todo.
+fn since(now: u64, from: u64, still: bool) -> f32 { if still { 60.0 } else { ((now - std.num.min(from, now)) / 1000000 % 3600000).to_f32() / 1000.0 } }
+
+/// Un mapa de ejemplo, pintado igual que el de verdad.
+fn sample_map(mut v: ui.View<Msg>, s: State, w: f32) {
+    v.stack("mapa", fixed(w, FIGURE)) { mut v =>
+        let system = if std.os.windows() { "AppData" } else { "Datos de apps" }
+        let gb: u64 = if std.os.windows() { 1073741824 } else { 1000000000 }
+        for (x, y, tw, th, label, bytes, hue, depth, open, again) in [
+            (0.0f32, 0.0f32, 262.0f32, 250.0f32, "DEV", 96u64, 0u8, 0u64, true, false),
+            (6.0f32, 22.0f32, 148.0f32, 222.0f32, "node_modules", 58u64, 0u8, 1u64, false, true),
+            (160.0f32, 22.0f32, 96.0f32, 122.0f32, "juego", 24u64, 0u8, 1u64, false, false),
+            (160.0f32, 150.0f32, 96.0f32, 94.0f32, "tienda", 14u64, 0u8, 1u64, false, false),
+            (268.0f32, 0.0f32, 192.0f32, 132.0f32, system, 41u64, 1u8, 0u64, false, false),
+            (268.0f32, 138.0f32, 92.0f32, 112.0f32, "Descargas", 19u64, 2u8, 0u64, false, false),
+            (366.0f32, 138.0f32, 94.0f32, 112.0f32, "Documentos", 12u64, 3u8, 0u64, false, false),
+        ] {
+            let r = ui.Rect.new(x, y, tw, th)
+            tile(mut v, s, Tile { rect: r, from: r, label: label.clone(), path: .None, bytes: bytes * gb, is_dir: true, hue: .Some(hue), depth, open, regenerable: again }, r, true)
+        }
+    }
+    v.decorative()
+}
+
+/// Las secciones de la barra lateral, con sus mismos iconos.
+fn places(mut v: ui.View<Msg>, s: State, w: f32) {
+    let l = s.look
+    fact(mut v, s, w, "square.split.2x1", l.text, "Explorar", "Clic para entrar. Clic derecho para borrar o desinstalar.")
+    fact(mut v, s, w, "chevron.left.forwardslash.chevron.right", l.text, "Desarrollo", "Dependencias y compilaciones de proyectos sin tocar.")
+    fact(mut v, s, w, "trash", l.text, "Basura", "Cachés de apps, registros, instaladores usados y la Papelera.")
+    fact(mut v, s, w, "waveform.path.ecg", l.text, "Recursos", "Qué apps usan más procesador y memoria ahora mismo.")
+}
+
+/// Qué pasa con cada cosa al aceptar.
+fn promises(mut v: ui.View<Msg>, s: State, w: f32) {
+    let moved = if std.os.windows() { "Instaladores y lo que elijas en el mapa. Puedes recuperarlos." } else { "Apps, instaladores y lo que elijas en el mapa. Puedes recuperarlos." }
+    fact(mut v, s, w, "exclamationmark.triangle", s.look.warning, "Se borra para siempre", "Dependencias, compilaciones y cachés. Se vuelven a generar.")
+    fact(mut v, s, w, "trash", s.look.text, "Va a la Papelera", moved)
+    fact(mut v, s, w, "checkmark.circle.fill", light(0.36), "No se toca", "Lo que usa una app abierta o cambió después de preguntarte.")
+}
+
+/// Icono, nombre y una frase.
+fn fact(mut v: ui.View<Msg>, s: State, w: f32, symbol: str, tint: ui.Color, title: str, why: str) {
+    let style = card_style(mut v, s, false, false)
+    v.row(title, ui.Box { style, align: .Center, pad: ui.Insets.xy(16.0, 0.0), ..fixed(w, 56.0) }) { mut v =>
+        write(mut v, title, 50.0, 10.0, w - 66.0, 13.5, SEMIBOLD, s.look.text, LEFT)
+        write(mut v, why, 50.0, 29.5, w - 60.0, 12.0, REGULAR, s.look.muted, LEFT)
+        icon(mut v, "i", symbol, 18.0, tint)
+        spoken(mut v, "$title. $why")
+    }
+    gap_h(mut v, "tras $title", 6.0)
 }
 
 /// Opacidad de algo que aparece en el segundo `from`. En doce pasos, para no crear un estilo por cuadro.
@@ -427,9 +517,18 @@ fn file_rows(mut v: ui.View<Msg>, s: State, rows: [Node], w: f32) {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 1.0, std.num.max(w * share, 2.0), 28.0), radius: 6.0, fill })
             let label = if row.partial && row.bytes == 0 { "Midiendo" } else { size(row.bytes) }
             let label_w = v.measure_text(label, font(11.5, MONO)) + 1.0
-            write(mut v, label, w - 8.0, 7.5, label_w, 11.5, MONO, if share > 0.7 { l.text } else { l.muted }, RIGHT)
-            write(mut v, row.name, 29.0, 6.5, w - 47.0 - label_w, 13.0, REGULAR, l.text, LEFT)
+            write(mut v, label, w - 34.0, 7.5, label_w, 11.5, MONO, if share > 0.7 { l.text } else { l.muted }, RIGHT)
+            write(mut v, row.name, 29.0, 6.5, w - 73.0 - label_w, 13.0, REGULAR, l.text, LEFT)
             icon(mut v, "i", if row.is_dir { "folder" } else { "doc" }, 14.0, over(tint, l.text, 0.3))
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            // Lo mismo que el clic derecho, a la vista de quien busca un botón.
+            let clear = v.style(ui.Style { radius: 6.0, hover_bg: .Some(over(l.surface, l.text, 0.14)) })
+            v.stack("mas", ui.Box { style: clear, ..fixed(24.0, 24.0) }) { mut v =>
+                v.on_click(.RowMenu { index: i, x: s.w - s.content_w() - 20.0 + w, y: s.map_at().1 + 30.0 * i.to_f32() + 27.0 })
+                for dot in 0..3u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(6.0 + 4.5 * dot.to_f32(), 10.75, 2.5, 2.5), radius: 1.25, fill: l.muted }) }
+                spoken(mut v, "Opciones de ${row.name}")
+            }
+            v.on_input { move e => match e.kind { .Down { button: .Left, .. } => .Send(.RowMenu { index: i, x: e.rect.x, y: e.rect.bottom() + 2.0 }), _ => .Pass } }
             spoken(mut v, "${row.name}, $label")
         }
         v.on_input { move e =>
@@ -688,10 +787,10 @@ fn tooltip(mut v: ui.View<Msg>, s: State) {
     if t.path is .Some(p) {
         if s.node(p) is .Some(n) { for k in 0..std.num.min(n.children.len(), 5) { names.push(n.children[k].name.clone()); sizes.push(size(n.children[k].bytes)) } }
     }
-    let h = 52.0 + (if names.is_empty() { 0.0 } else { 24.0 + names.len().to_f32() * 19.0 })
-    let (map_w, map_h) = s.map_size()
-    let x = s.w - 20.0 - map_w + s.map.x + 14.0
-    let y = s.h - s.status_h() - 18.0 - map_h + s.map.y + 18.0
+    let h = 74.0 + (if names.is_empty() { 0.0 } else { 24.0 + names.len().to_f32() * 19.0 })
+    let (map_x, map_y) = s.map_at()
+    let x = map_x + s.map.x + 14.0
+    let y = map_y + s.map.y + 18.0
     // Sin sitio a la derecha o abajo, al otro lado del puntero: nunca lo tapa.
     let left = if x + 300.0 > s.w - 8.0 { x - 328.0 } else { x }
     let top = if y + h > s.h - 8.0 { y - h - 30.0 } else { y }
@@ -701,6 +800,7 @@ fn tooltip(mut v: ui.View<Msg>, s: State) {
         v.stack("panel", ui.Box { style, ..fixed(300.0, h) }) { mut v =>
             write(mut v, t.label, 12.0, 8.0, 276.0, 13.5, SEMIBOLD, l.text, LEFT)
             write(mut v, "${size(t.bytes)}, ${decimal(t.bytes.to_f64() * 100.0 / total.to_f64())} % de lo medido", 12.0, 28.0, 276.0, 13.0, REGULAR, l.muted, LEFT)
+            if t.path.is_some() { write(mut v, if t.is_dir { "Clic para entrar, clic derecho para más opciones" } else { "Clic derecho para más opciones" }, 12.0, h - 23.0, 276.0, 11.5, REGULAR, l.text, LEFT) }
             if !names.is_empty() { write(mut v, "Lo más pesado de adentro", 12.0, 53.0, 276.0, 11.0, REGULAR, l.muted, LEFT) }
             for k in 0..names.len() {
                 let line = 71.0 + k.to_f32() * 19.0
@@ -711,11 +811,76 @@ fn tooltip(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-fn menu(mut v: ui.View<Msg>, s: State, m: Menu) {
-    let l = s.look
+/// Lo que ocupa un menú.
+fn menu_size(mut v: ui.View<Msg>, m: Menu) -> (f32, f32) {
     let w: f32 = 252.0
     for e in m.entries { w = std.num.max(w, v.measure_text(e.label, font(13.0, REGULAR)) + 40.0) }
-    let h = 12.0 + (if m.title.is_empty() { 0.0 } else { 24.0 }) + m.entries.len().to_f32() * 26.0 + (if m.note.is_empty() { 0.0 } else { 24.0 })
+    (w, 12.0 + (if m.title.is_empty() { 0.0 } else { 24.0 }) + m.entries.len().to_f32() * 26.0 + (if m.note.is_empty() { 0.0 } else { 24.0 }))
+}
+
+const TIP_W: f32 = 316.0
+const TIP_H: f32 = 126.0
+
+/// La pista de ahora, al lado de lo que hay que pulsar. Lo de debajo sigue funcionando.
+fn tip(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    let (map_x, map_y) = s.map_at()
+    let (x, y, title, lines): (f32, f32, str, [str; 2]) = if s.menu is .Some(m) {
+        if s.tip != 3 { return }
+        let (w, h) = menu_size(mut v, m)
+        let left = std.num.max(std.num.min(m.x, s.w - w - 8.0), 8.0)
+        let top = std.num.max(std.num.min(m.y, s.h - h - 8.0), 8.0)
+        // A la derecha del menú, a la izquierda o debajo: donde quepa sin taparlo.
+        let side = if left + w + 12.0 + TIP_W <= s.w - 8.0 { left + w + 12.0 } else if left - 12.0 - TIP_W >= 8.0 { left - 12.0 - TIP_W } else { left }
+        let below = if side != left { top } else if top + h + 12.0 + TIP_H <= s.h - 8.0 { top + h + 12.0 } else { top - 12.0 - TIP_H }
+        (side, below, "Desde aquí se borra", ["«Limpiar» quita lo que se vuelve a generar.", "Siempre te pregunta antes de borrar."])
+    } else if s.tip == 1 && s.screen == Screen.Home && !s.disks[s.current].partial {
+        // Los cuadros se mueven mientras se mide: hasta entonces no señala ninguno.
+        let best: Option<u64> = .None
+        for i in 0..s.map.tiles.len() {
+            let t = s.map.tiles[i]
+            if t.depth > 0 || !t.is_dir || t.path.is_none() { continue }
+            if best is .Some(b) { if t.rect.w * t.rect.h <= s.map.tiles[b].rect.w * s.map.tiles[b].rect.h { continue } }
+            best = .Some(i)
+        }
+        let .Some(i) = best else { return }
+        let r = s.map.tiles[i].rect
+        ring(mut v, s, ui.Rect.new(map_x + r.x, map_y + r.y, r.w, r.h), corner(s.map.tiles[i], r))
+        (map_x + r.x + 14.0, map_y + r.y + 34.0, "Haz clic en una carpeta para entrar", ["Verás qué hay dentro y cuánto pesa cada cosa.", "Prueba con ${s.map.tiles[i].label}."])
+    } else if s.tip == 2 && s.screen == Screen.Explore && !s.map.tiles.is_empty() {
+        let list_x = SIDEBAR + 20.0
+        ring(mut v, s, ui.Rect.new(list_x, map_y, s.list_w() - 8.0, 30.0), 8.0)
+        (list_x + s.list_w() + 14.0, map_y + 8.0, "Clic derecho para ver qué puedes hacer", ["Limpiar, mover a la Papelera o desinstalar.", if std.os.windows() { "O pulsa ⋯ en la fila." } else { "Con dos dedos en el trackpad, o en el botón ⋯." }])
+    } else { return }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("pista", ui.Box { style: layer, ..floating(s, x, y, TIP_W, TIP_H) }) { mut v =>
+        let style = panel(mut v, s, 12.0, true)
+        v.col("panel", ui.Box { style, pad: ui.Insets.all(14.0), ..fixed(TIP_W, TIP_H) }) { mut v =>
+            v.stack("texto", fixed(TIP_W - 28.0, 66.0)) { mut v =>
+                write(mut v, title, 0.0, 0.0, TIP_W - 28.0, 14.0, SEMIBOLD, l.text, LEFT)
+                for i in 0..2u64 { write(mut v, lines[i], 0.0, 22.0 + 17.0 * i.to_f32(), TIP_W - 28.0, 12.5, REGULAR, l.muted, LEFT) }
+            }
+            v.row("pie", ui.Box { align: .Center, ..fixed(TIP_W - 28.0, 32.0) }) { mut v =>
+                write(mut v, "Pista ${s.tip} de 3", 0.0, 9.0, 120.0, 11.5, REGULAR, l.muted, LEFT)
+                v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+                button(mut v, s, "cerrar", if s.tip == 3 { "Entendido" } else { "Quitar pistas" }, s.tip == 3, true, .EndTips)
+            }
+        }
+    }
+}
+
+/// Marco de luz alrededor de lo que señala una pista. No estorba al ratón.
+fn ring(mut v: ui.View<Msg>, s: State, r: ui.Rect, radius: f32) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack("marco", ui.Box { style: layer, ..fixed(s.w, s.h) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), radius: radius + 2.0, fill: ui.Color.clear(), border_w: 2.0, border_color: s.look.text })
+    }
+    v.decorative()
+}
+
+fn menu(mut v: ui.View<Msg>, s: State, m: Menu) {
+    let l = s.look
+    let (w, h) = menu_size(mut v, m)
     let clear = v.style(ui.Style { overlay: true, blocks_input: true })
     v.stack("menu", ui.Box { style: clear, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, .CloseMenu)
