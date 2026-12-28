@@ -16,7 +16,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.welcome { welcome(mut v, s) } else { v.row("todo", ui.Box { h: .Fill }) { mut v =>
             sidebar(mut v, s)
             v.col("derecha", ui.Box { h: .Fill }) { mut v =>
-                v.col("pantalla", ui.Box { h: .Fill, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+                v.col("pantalla", ui.Box { h: .Fill, pad: ui.Insets { left: 20.0, top: top_pad(), right: 20.0, bottom: 18.0 } }) { mut v =>
                     if s.screen == Screen.Resources { resources(mut v, s) }
                     else if s.screen == Screen.Home { home(mut v, s) }
                     else if s.screen == Screen.Explore { explore(mut v, s) }
@@ -43,9 +43,12 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(SIDEBAR - 1.0, 0.0, 1.0, s.h), fill: l.hairline })
         nav(mut v, s, .Home, "house", "Inicio", 0)
         nav(mut v, s, .Explore, "square.split.2x1", "Explorar", 0)
-        nav(mut v, s, .Dev, "chevron.left.forwardslash.chevron.right", "Desarrollo", selected_bytes(s.findings.dev))
-        nav(mut v, s, .Junk, "trash", "Basura", selected_bytes(s.findings.junk))
-        nav(mut v, s, .Resources, "waveform.path.ecg", "Recursos", 0)
+        // Fases 2 y 3 de Windows: lo que todavía no hace nada no se enseña.
+        if !std.os.windows() {
+            nav(mut v, s, .Dev, "chevron.left.forwardslash.chevron.right", "Desarrollo", selected_bytes(s.findings.dev))
+            nav(mut v, s, .Junk, "trash", "Basura", selected_bytes(s.findings.junk))
+            nav(mut v, s, .Resources, "waveform.path.ecg", "Recursos", 0)
+        }
         v.spacer("aire", .Fill, .Fill)
         let d = s.disks[s.current]
         if d.scanning {
@@ -104,17 +107,21 @@ fn welcome(mut v: ui.View<Msg>, s: State) {
     let title = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(28.0, SEMIBOLD) }, color: .Some(l.text), opacity: arrive(age, 0.25) })
     let body = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(13.5, REGULAR) }, color: .Some(l.muted), opacity: arrive(age, 0.35) })
     let late = v.style(ui.Style { opacity: arrive(age, 0.5), group_opacity: age < 1.0 })
+    let (heading, story) = if std.os.windows() { ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Por ahora te enseña qué ocupa tu disco: no borra nada, y nada sale de tu PC.") }
+        else if s.full_access { ("Todo listo", "$NAME ya puede ver todo tu disco. Nada se borra sin preguntarte y nada sale de tu Mac.") }
+        else { ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este deja limpio tu Mac.") }
     v.col("bienvenida", ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h }, align: .Center, justify: .Center }) { mut v =>
         v.stack("akaname", fixed(w, 190.0)) { mut v => creature(mut v, s, w, age, s.full_access) }
         v.decorative()
         gap_h(mut v, "a", 16.0)
-        v.text("titulo", if s.full_access { "Todo listo" } else { "Te damos la bienvenida a $NAME" }, title)
+        v.text("titulo", heading, title)
         gap_h(mut v, "b", 8.0)
-        v.text_box("cuento", if s.full_access { "$NAME ya puede ver todo tu disco. Nada se borra sin preguntarte y nada sale de tu Mac." } else { "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este deja limpio tu Mac." }, .Fixed { pt: 380.0 }, .Hug, body)
+        centered(mut v, "cuento", story, 380.0, 13.5, body)
         gap_h(mut v, "c", 22.0)
         v.col("pasos", ui.Box { style: late, w: .Fixed { pt: w }, align: .Center }) { mut v =>
-            permission(mut v, s, "disco", w, "internaldrive", "Acceso total al disco", if s.full_access { "Ya puede ver todas tus carpetas." } else { "Se abre Ajustes y arrastras el icono a la lista." }, s.full_access, .GiveAccess)
-            gap_h(mut v, "f", 20.0)
+            // Windows no tiene ese permiso: se empieza sin más.
+            if !std.os.windows() { permission(mut v, s, "disco", w, "internaldrive", "Acceso total al disco", if s.full_access { "Ya puede ver todas tus carpetas." } else { "Se abre Ajustes y arrastras el icono a la lista." }, s.full_access, .GiveAccess)
+            gap_h(mut v, "f", 20.0) }
             button(mut v, s, "empezar", if s.full_access { "Empezar" } else { "Empezar sin permiso" }, s.full_access, true, .Start)
         }
     }
@@ -165,7 +172,7 @@ fn home(mut v: ui.View<Msg>, s: State) {
     let l = s.look
     let columns = s.columns()
     let w = std.f32.floor((s.content_w() - GAP * (columns - 1).to_f32()) / columns.to_f32())
-    let cards = s.disks.len() + 2
+    let cards = s.cards()
     let measured = s.disks[s.current].measured
     let ready = s.disks[s.current].searched
     let months = if s.idle_days == 60u32 { "2 meses" } else { "1 mes" }
@@ -224,7 +231,7 @@ fn progress(mut v: ui.View<Msg>, s: State, ready: bool) {
     let title = if ready { "Tu carpeta está lista" } else if steps { "Midiendo tu carpeta" } else { "Midiendo el disco" }
     let title_w = v.measure_text(title, font(15.0, SEMIBOLD)) + 1.0
     let count = "${thousands(s.scan_files)} archivos"
-    let detail = if ready { "Ya puedes limpiar. Paso 2 de 2: el resto del disco" } else if steps { "Paso 1 de 2, $count" } else { count }
+    let detail = if ready { "${if std.os.windows() { "Ya puedes explorarla" } else { "Ya puedes limpiar" }}. Paso 2 de 2: el resto del disco" } else if steps { "Paso 1 de 2, $count" } else { count }
     v.stack("midiendo", fixed(w, 20.0)) { mut v =>
         write(mut v, title, 0.0, 0.0, title_w, 15.0, SEMIBOLD, l.text, LEFT)
         write(mut v, detail, title_w + 12.0, 1.5, w - title_w - 14.0, 13.0, REGULAR, l.muted, LEFT)
@@ -393,7 +400,7 @@ fn files(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
         if rows.is_empty() {
             v.col("lista", fixed(w, h)) { mut v =>
                 gap_h(mut v, "aire", 40.0)
-                empty_state(mut v, s, w, "folder", "Carpeta vacía", "O macOS no deja leerla.")
+                empty_state(mut v, s, w, "folder", "Carpeta vacía", "O ${os_name()} no deja leerla.")
             }
             return
         }

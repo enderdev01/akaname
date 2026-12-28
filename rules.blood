@@ -154,7 +154,8 @@ fn from_apple(owner: str) -> bool {
 }
 
 /// Lo único que se borra sin pasar por la Papelera. Se comprueba al proponer y otra vez justo antes de borrar.
-pub fn cleanable(path: str, home: str) -> bool needs { std.sys.Fs, Mac } {
+pub fn cleanable(path: str, home: str) -> bool needs { std.sys.Fs, Mac, Win } {
+    if std.os.windows() { return false }
     let .Some(rel) = relative_to(path, home) else { return false }
     // Un enlace simbólico en cualquier parte de la ruta llevaría a otro sitio.
     if rel.is_empty() || !is_canonical(path) { return false }
@@ -199,7 +200,8 @@ fn bundled(name: str) -> bool {
 }
 
 /// Por qué no se puede mover a la Papelera, o nada si se puede.
-pub fn protected(path: str, home: str) -> Option<str> needs { Mac } {
+pub fn protected(path: str, home: str) -> Option<str> needs { Mac, Win } {
+    if std.os.windows() { return .Some(NOT_YET) }
     if under(home, path) { return .Some("Contiene tu carpeta personal") }
     if !is_canonical(path) { return .Some("Es un enlace a otro lugar") }
     let all = path.split("/")

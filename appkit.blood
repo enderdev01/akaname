@@ -53,6 +53,7 @@ fn path_of(url: Option<Obj>) -> Option<str> needs { AppKit } {
 
 /// Mueve a la Papelera. Falso si macOS no pudo.
 pub fn move_to_trash(path: str) -> bool needs { AppKit } {
+    if std.os.windows() { return false }
     let .Some(raw) = c_path(path) else { return false }
     let pool = AppKit.pool_push()
     defer AppKit.pool_pop(pool)
@@ -64,6 +65,7 @@ pub fn move_to_trash(path: str) -> bool needs { AppKit } {
 
 /// Apps abiertas y cómo se muestran: con ventana, solo en la barra de menús o de fondo.
 pub fn running_apps() -> Vec<Running> needs { AppKit } {
+    if std.os.windows() { return [] }
     let pool = AppKit.pool_push()
     defer AppKit.pool_pop(pool)
     let out: Vec<Running> = []
@@ -82,6 +84,7 @@ pub fn running_apps() -> Vec<Running> needs { AppKit } {
 
 /// La app a la que pertenece una carpeta de caché, por identificador o por nombre.
 pub fn app_for(owner: str) -> Option<str> needs { AppKit, std.sys.Fs } {
+    if std.os.windows() { return .None }
     let id = match owner {
         "Google" => "com.google.Chrome",
         "BraveSoftware" => "com.brave.Browser",
@@ -105,6 +108,7 @@ pub fn app_for(owner: str) -> Option<str> needs { AppKit, std.sys.Fs } {
 
 /// Le pide a la app que salga, como «Salir» de su menú: puede preguntar si guardar.
 pub fn quit_app(pid: i32) -> bool needs { AppKit } {
+    if std.os.windows() { return false }
     let pool = AppKit.pool_push()
     defer AppKit.pool_pop(pool)
     if AppKit.app_with_pid(AppKit.app_class(), pid) is .Some(app) { AppKit.terminate(app) } else { false }
@@ -113,6 +117,7 @@ pub fn quit_app(pid: i32) -> bool needs { AppKit } {
 /// Con la ventana tapada, macOS frena la app y el análisis tarda varias veces más. Esto se lo impide; el Mac sí puede dormir.
 // shortcut: dura mientras la app está abierta; si gasta tapada, terminarla con endActivity: al acabar cada análisis.
 pub fn stay_awake() needs { AppKit } {
+    if std.os.windows() { return }
     let pool = AppKit.pool_push()
     defer AppKit.pool_pop(pool)
     let .Some(raw) = c_path("Analizar el disco") else { return }
@@ -122,8 +127,9 @@ pub fn stay_awake() needs { AppKit } {
     if AppKit.begin_activity(process, 0xEFFFFFu64, reason) is .Some(token) { let _ = AppKit.retain(token) }
 }
 
-/// Ajuste «Reducir movimiento» de macOS.
-pub fn reduced_motion() -> bool needs { AppKit } {
+/// Ajuste «Reducir movimiento» de macOS o «Efectos de animación» de Windows.
+pub fn reduced_motion() -> bool needs { AppKit, Win } {
+    if std.os.windows() { return Win.still() != 0 }
     let pool = AppKit.pool_push()
     defer AppKit.pool_pop(pool)
     if AppKit.shared_workspace(AppKit.workspace_class()) is .Some(w) { AppKit.reduces_motion(w) } else { false }

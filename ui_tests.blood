@@ -21,10 +21,10 @@ fn flaws(s: State, name: str) -> Vec<str> {
 }
 
 test "cada pantalla cabe y se lee en la ventana normal y en la mínima" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         sample_home(home)?
         let all: Vec<str> = []
         for dark in [true, false] {
@@ -74,16 +74,17 @@ test "cada pantalla cabe y se lee en la ventana normal y en la mínima" {
     }
 }
 
-fn take(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock, Mac } {
+fn take(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock, Mac, Win } {
     s.apply(move m)
     move c
 }
 
 test "se maneja con el ratón y con el teclado" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         sample_home(home)?
         let s = app(home)
         settle(mut s)

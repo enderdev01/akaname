@@ -3,7 +3,7 @@ namespace limpia_blood
 // Lo que tarda corre en otros hilos. Las pruebas llaman a `run_job` directamente.
 
 pub fn run_job(move job: Job, p: Progress, stop: std.sync.Atomic<bool>, emit: |move Event| -> ())
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, Win, AppKit, std.tasks.Tasks } {
     match move job {
         .Scan { mount, home, real, first, saved, full_access } => {
             let known: Option<()> = .None
@@ -72,7 +72,9 @@ pub fn run_job(move job: Job, p: Progress, stop: std.sync.Atomic<bool>, emit: |m
             let (ram, swap) = memory()
             emit(.Measured { sample, apps, ram, swap })
         }
-        .Reveal { path } => { let _ = run("/usr/bin/open", ["-R", path]) }
+        .Reveal { path } => {
+            if std.os.windows() { let _ = Win.reveal(path); return }
+            let _ = run("/usr/bin/open", ["-R", path]) }
         .OpenUrl { url } => { let _ = run("/usr/bin/open", [url]) }
         .Quit { pid } => { let _ = quit_app(pid) }
         .StopCleaning => stop.store(true, .Relaxed)
@@ -80,8 +82,10 @@ pub fn run_job(move job: Job, p: Progress, stop: std.sync.Atomic<bool>, emit: |m
 }
 
 fn search_home(tree: Node, mount: str, home: str, real: bool, fresh: bool) -> Option<Findings>
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac, AppKit } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac, Win, AppKit } {
+    // Fase 2: qué se puede limpiar en Windows.
+    if std.os.windows() { return if under(home, mount) { .Some(Findings {}) } else { .None } }
     if home == mount || under(home, mount) { .Some(find(tree, mount, home, real, fresh, InUse.now())) } else { .None }
 }
 
-fn free_space(home: str) -> u64 needs { Mac } { if capacity(home) is .Some(c) { c.free } else { 0 } }
+fn free_space(home: str) -> u64 needs { Mac, Win } { if capacity(home) is .Some(c) { c.free } else { 0 } }

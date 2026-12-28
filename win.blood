@@ -1,0 +1,101 @@
+namespace limpia_blood
+
+// Windows, por medio de `win.c`. Fase 1: solo mirar.
+//
+// Dentro de la app las rutas van con «/» y sin barra final: «C:» es la raíz de la unidad y «C:/Users» está dentro.
+// Así sirven las mismas funciones que en macOS. Solo se cambian al hablar con Windows o al enseñarlas.
+
+pub shareable extern service Win {
+    fn open(path: [u8]) -> i64 = "akaname_win_open";
+    fn close(folder: i64) = "akaname_win_close";
+    fn read(folder: i64, mut out: [u8]) -> i32 = "akaname_win_read";
+    fn capacity(path: [u8], mut out: [u64]) -> i32 = "akaname_win_capacity";
+    fn drive(letter: u32, mut out: [u8]) -> i32 = "akaname_win_drive";
+    fn dark() -> i32 = "akaname_win_dark";
+    fn still() -> i32 = "akaname_win_still";
+    fn reveal(path: [u8]) -> i32 = "akaname_win_reveal";
+}
+
+/// Lo que responde todo lo que borra mientras Windows no tenga reglas propias con pruebas.
+pub const NOT_YET: str = "Todavía no disponible"
+
+/// Una ruta de Windows como se usa aquí dentro. En macOS queda igual.
+pub fn slashes(path: str) -> str {
+    if !std.os.windows() { return path.clone() }
+    let p = path.replace("\\", "/")
+    let end = p.len()
+    while end > 1 && p.byte(end - 1) == 47u8 { end = end - 1 }
+    p[0..end].clone()
+}
+
+/// Una ruta como se escribe en este sistema, para copiarla o enseñarla.
+pub fn native(path: str) -> str {
+    if !std.os.windows() { return path.clone() }
+    if path.ends_with(":") { "$path\\" } else { path.replace("/", "\\") }
+}
+
+/// El disco donde está tu carpeta personal: es el que se guarda y del que se sabe qué es del sistema.
+pub fn is_boot(mount: str, home: str) -> bool { if std.os.windows() { under(home, mount) } else { mount == "/" } }
+
+pub fn os_name() -> str { if std.os.windows() { "Windows" } else { "macOS" } }
+
+/// Carpetas de la raíz de una unidad que son del sistema.
+pub fn owned_by_windows(name: str) -> bool {
+    let low = name.lower()
+    low.starts_with("$") || low.ends_with(".sys") || one_of(low, ["windows", "windows.old", "programdata", "recovery", "perflogs", "system volume information", "documents and settings", "config.msi", "msocache", "inetpub"])
+}
+
+/// Nada si Windows no deja leer la carpeta. `buf` se reutiliza entre carpetas.
+fn win_list(path: str, mut buf: Vec<u8>) -> Option<Vec<Entry>> needs { Win } {
+    let folder = Win.open(path)
+    if folder == 0 { return .None }
+    defer Win.close(folder)
+    let entries: Vec<Entry> = []
+    while true {
+        let got = Win.read(folder, mut buf)
+        if got < 0 { return .None }
+        if got == 0 { break }
+        let at: u64 = 0
+        while at < got.to_u64() {
+            let len = std.bytes.load_u32_le(buf, at).to_u64()
+            let flags = std.bytes.load_u32_le(buf, at + 4)
+            let id = std.bytes.load_u64_le(buf, at + 16)
+            let raw = buf[at + 32..at + len]
+            entries.push(Entry {
+                name: std.text.from_utf8_slice(raw) ?? "",
+                is_dir: (flags & 1u32) != 0u32,
+                mounted: (flags & 2u32) != 0u32,
+                bytes: std.bytes.load_u64_le(buf, at + 8),
+                modified: std.bytes.load_u32_le(buf, at + 24),
+                // La lista no dice cuáles tienen enlaces duros: se comparan todos los que pesan algo.
+                shared: if id != 0 && (flags & 1u32) == 0u32 && std.bytes.load_u64_le(buf, at + 8) > 0 { .Some(Shared { clone: false, id }) } else { .None },
+            })
+            at = at + len
+        }
+    }
+    .Some(move entries)
+}
+
+fn win_capacity(mount: str) -> Option<Capacity> needs { Win } {
+    let out: Vec<u64> = Vec.filled(3, 0u64)
+    if Win.capacity(mount, mut out) == 0 { return .None }
+    .Some(Capacity { total: out[0], free: out[1], items: out[2], hidden: false })
+}
+
+/// Una por letra, con el nombre que enseña el Explorador.
+fn win_disks() -> Vec<Disk> needs { Win } {
+    let found: Vec<Disk> = []
+    let buf: Vec<u8> = Vec.filled(1024, 0u8)
+    for i in 0..26u64 {
+        let got = Win.drive((65 + i).to_u32(), mut buf)
+        if got < 0 { continue }
+        let mount = ""
+        mount.push_byte((65 + i).to_u8())
+        mount.push(":")
+        let .Some(c) = win_capacity(mount) else { continue }
+        let label = std.text.from_utf8_slice(buf[0..got.to_u64()]) ?? ""
+        let name = if label.is_empty() { "Disco local ($mount)" } else { "$label ($mount)" }
+        found.push(Disk { name, mount, total: c.total, free: c.free, items: c.items })
+    }
+    found
+}

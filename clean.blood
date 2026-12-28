@@ -13,7 +13,8 @@ pub fn seal(mut item: Item) needs { std.sys.Fs } {
     for p in item.paths { item.ids.push(identity(p)) }
 }
 
-pub fn clean(item: Item, home: str, in_use: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Process, Mac, AppKit } {
+pub fn clean(item: Item, home: str, in_use: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Process, Mac, Win, AppKit } {
+    if std.os.windows() { return .Some(NOT_YET) }
     if item.ids.len() != item.paths.len() { return .Some("Falta confirmarlo") }
     for i in 0..item.paths.len() {
         // Los datos de una app cambian solos; `uninstall` los comprueba por su nombre.
@@ -52,19 +53,22 @@ pub fn clean(item: Item, home: str, in_use: [str]) -> Option<str> needs { std.sy
 }
 
 /// Para siempre, y solo lo que las reglas reconocen en este mismo momento.
-pub fn delete(path: str, home: str) -> Option<str> needs { std.sys.Fs, Mac } {
+pub fn delete(path: str, home: str) -> Option<str> needs { std.sys.Fs, Mac, Win } {
+    if std.os.windows() { return .Some(NOT_YET) }
     if !cleanable(path, home) { return .Some("Cambió desde el análisis. Vuelve a analizar") }
     remove(path)
 }
 
-pub fn trash(path: str, home: str) -> Option<str> needs { std.sys.Fs, Mac, AppKit } {
+pub fn trash(path: str, home: str) -> Option<str> needs { std.sys.Fs, Mac, Win, AppKit } {
+    if std.os.windows() { return .Some(NOT_YET) }
     if protected(path, home) is .Some(why) { return .Some(why.clone()) }
     if move_to_trash(path) && !exists(path) { .None } else { .Some("macOS no pudo moverlo a la Papelera") }
 }
 
 /// Quita una app: primero la app y solo si de verdad salió, sus datos. `paths[0]` es la app.
 /// `move_out` la manda a la Papelera; las pruebas usan otra carpeta.
-pub fn uninstall(paths: [str], id: str, home: str, move_out: |str| -> bool) -> Option<str> needs { std.sys.Fs, std.sys.Process, Mac, AppKit } {
+pub fn uninstall(paths: [str], id: str, home: str, move_out: |str| -> bool) -> Option<str> needs { std.sys.Fs, std.sys.Process, Mac, Win, AppKit } {
+    if std.os.windows() { return .Some(NOT_YET) }
     if paths.len == 0 || !removable_app(paths[0], home) || (bundle_id(paths[0]) ?? "") != id { return .Some("Cambió desde que lo confirmaste. Vuelve a analizar") }
     let app = paths[0].clone()
     if !move_out(app) || exists(app) { return .Some("macOS no dejó quitar la app y no toqué sus datos. Dame acceso a Gestión de apps y vuelve a intentarlo") }
@@ -84,6 +88,8 @@ pub fn uninstall(paths: [str], id: str, home: str, move_out: |str| -> bool) -> O
 
 /// `remove_tree` no sigue enlaces simbólicos: quita el enlace y deja intacto su destino.
 fn remove(path: str) -> Option<str> needs { std.sys.Fs } {
+    // Segundo seguro: es la única llamada que borra en toda la app.
+    if std.os.windows() { return .Some(NOT_YET) }
     let why = try { std.sys.Fs.remove_tree(path)?; "" } catch { std.sys.IoError { kind, path } => match kind {
         .Denied | .NotPermitted => "macOS no dio permiso para borrarlo",
         _ => "No se pudo borrar $path",

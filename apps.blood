@@ -3,7 +3,7 @@ namespace limpia_blood
 // Qué es una app instalada y qué deja fuera de ella. Aquí no se borra nada.
 
 /// Una app que se puede quitar entera: está en una carpeta de apps y no es un enlace a una de macOS.
-pub fn removable_app(path: str, home: str) -> bool needs { Mac } {
+pub fn removable_app(path: str, home: str) -> bool needs { Mac, Win } {
     let dir = std.path.parent(path) ?? ""
     path.ends_with(".app") && (dir == "/Applications" || dir == "$home/Applications") && is_canonical(path)
 }
@@ -41,7 +41,7 @@ pub fn leftovers(id: str, name: str, home: str) -> Vec<str> {
 }
 
 /// Prepara la pregunta para desinstalar: la app, sus datos y cuánto ocupa cada cosa. O por qué no se puede.
-pub fn inspect(path: str, home: str) -> (Item, Option<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit } {
+pub fn inspect(path: str, home: str) -> (Item, Option<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, Win, AppKit } {
     let name = stem(path)
     let id = bundle_id(path) ?? ""
     let item = Item { title: name.clone(), action: .App(id.clone()), selected: true }

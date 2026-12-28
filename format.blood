@@ -1,17 +1,25 @@
 namespace limpia_blood
 
-// Números como los muestra el Finder.
+// Números como los muestra el Finder, o el Explorador en Windows.
 
 /// Un decimal, redondeando el .5 al par.
 fn one_decimal(value: u64, unit: u64) -> str {
-    let tenths = value / (unit / 10)
-    let rest = (value % (unit / 10)) * 2
-    if rest > unit / 10 || (rest == unit / 10 && tenths % 2 == 1) { tenths = tenths + 1 }
+    let tenths = value * 10 / unit
+    let rest = value * 10 % unit * 2
+    if rest > unit || (rest == unit && tenths % 2 == 1) { tenths = tenths + 1 }
     if tenths >= 1000 { "${(value + unit / 2) / unit}" } else { "${tenths / 10}.${tenths % 10}" }
 }
 
-/// 1 GB son mil millones de bytes.
+/// 1 GB son mil millones de bytes. El Explorador cuenta de 1024 en 1024 y aun así escribe «GB»: ahí se hace igual.
 pub fn size(bytes: u64) -> str {
+    if std.os.windows() {
+        let (kb, mb, gb, tb): (u64, u64, u64, u64) = (1024, 1048576, 1073741824, 1099511627776)
+        if bytes < kb { return "$bytes B" }
+        if bytes < mb { return "${(bytes + kb / 2) / kb} KB" }
+        if bytes < gb { return "${one_decimal(bytes, mb)} MB" }
+        if bytes < tb { return "${one_decimal(bytes, gb)} GB" }
+        return "${one_decimal(bytes, tb)} TB"
+    }
     if bytes < 1000 { return "$bytes B" }
     if bytes < 1000000 { return "${(bytes + 500) / 1000} KB" }
     if bytes < 1000000000 { return "${one_decimal(bytes, 1000000)} MB" }

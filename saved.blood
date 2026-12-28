@@ -12,7 +12,8 @@ pub struct Disk {
 }
 
 /// Discos que el Finder muestra: el de arranque y los que tengas conectados.
-pub fn disks() -> Vec<Disk> needs { std.sys.Fs, Mac } {
+pub fn disks() -> Vec<Disk> needs { std.sys.Fs, Mac, Win } {
+    if std.os.windows() { return win_disks() }
     let found: Vec<Disk> = []
     for name in list_names("/Volumes") {
         // El de arranque aparece en /Volumes como enlace a «/».
@@ -31,7 +32,7 @@ pub fn disks() -> Vec<Disk> needs { std.sys.Fs, Mac } {
 /// Contenido de una carpeta para la lista: todos los archivos, con el peso ya medido de cada subcarpeta.
 ///
 /// Con `measuring`, lo que falta por medir queda marcado en vez de medirse aquí otra vez.
-pub fn listing(path: str, known: Node, measuring: bool) -> Vec<Node> needs { Mac, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+pub fn listing(path: str, known: Node, measuring: bool) -> Vec<Node> needs { Mac, Win, std.os.Libc, std.sys.Fs, std.sys.Clock } {
     let rows: Vec<Node> = []
     let .Some(entries) = list_dir(path) else { return rows }
     for e in entries {

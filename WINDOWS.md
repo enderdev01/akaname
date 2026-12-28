@@ -12,6 +12,18 @@ Escrita para quien lleve el port (persona o Claude) en el PC. La versión de mac
 6. Textos y comentarios en español; nombres en inglés. Sin red.
 7. Tras cada cambio: `blood check` y `blood test`.
 
+## Estado
+
+Fase 1 hecha el 28 de diciembre de 2026, con Blood 0.0.25, Clang 23 y Windows 11. Las siguientes no están empezadas.
+
+- Lo de Windows está en `win.blood` y `win.c`; sus pruebas, en `win_tests.blood`. El resto se separa con `std.os.windows()`.
+- Dentro de la app las rutas van con «/» y la raíz es `C:`, sin barra. `slashes` las trae y `native` las enseña.
+- `clean`, `delete`, `trash`, `uninstall` y `remove` responden `NOT_YET`; `cleanable` e `is_canonical` siempre dicen que no. Al empezar la fase 2 hay que quitar esos seguros uno por uno.
+- Desarrollo, Basura y Recursos no se enseñan en Windows. Las pruebas de macOS sobre eso salen al empezar: cuentan como pasadas, pero no comprueban nada aquí.
+- `win.c` también define vacías las funciones del otro sistema: `blood test` compila sin descartar ramas y no enlazaría.
+- Sin probar: OneDrive con archivos sin descargar, discos exFAT o ReFS y pantallas con escala distinta del 100 %.
+- Pendiente de la fase 4: al abrir el `.exe` con doble clic sale también una consola.
+
 ## Primero, comprobar el terreno
 
 Blood en Windows x64 es experimental. Su guía dice que las apps con `ui` pasaron las pruebas en un compilador anterior y no se han repetido.
@@ -65,6 +77,7 @@ Guía oficial: https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-boot
 
 ## Detalles de Blood que ya costaron tiempo
 
+- En Windows `text_box` no centra varias líneas (`centered` lo hace a mano) y los iconos que `ui` no conoce salen como un punto (`icon` los cambia).
 - Un `canvas` guarda 256 trazos y descarta el resto sin avisar; las curvas gastan varios.
 - Una closure que captura no se puede guardar en una variable: usar una función.
 - El elemento de un `for` es prestado: `clone()` para guardarlo.

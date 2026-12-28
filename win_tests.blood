@@ -1,0 +1,192 @@
+namespace limpia_blood
+
+// Lo propio de Windows. Todo ocurre en carpetas temporales que crea la propia prueba.
+
+test "las rutas van con una sola barra por dentro y con la de Windows por fuera" {
+    if !std.os.windows() { return }
+    std.r#test.assert_eq("carpeta", slashes("C:\\Users\\yo\\"), "C:/Users/yo")
+    std.r#test.assert_eq("raíz", slashes("C:\\"), "C:")
+    std.r#test.assert_eq("vuelta", native("C:/Users/yo"), "C:\\Users\\yo")
+    std.r#test.assert_eq("raíz de vuelta", native("C:"), "C:\\")
+    std.r#test.assert_eq("hija", std.path.join("C:", "Users"), "C:/Users")
+    std.r#test.assert_eq("madre", std.path.parent("C:/Users") ?? "nada", "C:")
+    assert under("C:/Users/yo", "C:") && !under("D:/x", "C:") && is_boot("C:", "C:/Users/yo") && !is_boot("D:", "C:/Users/yo")
+}
+
+test "los pesos se leen como en el Explorador" {
+    if !std.os.windows() { return }
+    std.r#test.assert_eq("cero", size(0), "0 B")
+    std.r#test.assert_eq("KB", size(38912), "38 KB")
+    std.r#test.assert_eq("MB", size(1310720), "1.2 MB")
+    std.r#test.assert_eq("GB", size(494384795648), "460 GB")
+    std.r#test.assert_eq("TB", size(2199023255552), "2.0 TB")
+}
+
+test "en el mapa, lo de Windows va aparte y tus carpetas de la raíz no" {
+    if !std.os.windows() { return }
+    let user = Node { name: "yo", bytes: 5000000, is_dir: true, children: [Node { name: "AppData", bytes: 5000000, is_dir: true }] }
+    let tree = Node { name: "C:", bytes: 45000000, is_dir: true }
+    tree.children.push(Node { name: "Windows", bytes: 20000000, is_dir: true })
+    tree.children.push(Node { name: "Program Files", bytes: 9000000, is_dir: true })
+    tree.children.push(Node { name: "pagefile.sys", bytes: 8000000 })
+    tree.children.push(Node { name: "Users", bytes: 5000000, is_dir: true, children: [move user] })
+    tree.children.push(Node { name: "DEV", bytes: 3000000, is_dir: true })
+    let names: Vec<str> = []
+    for b in home_blocks(tree, "C:", "C:/Users/yo", 0) { names.push("${b.label} ${b.bytes / 1000000}") }
+    std.r#test.assert_eq("cuadros", std.text.join(names, ", "), "Programas 9, Datos de apps (AppData) 5, DEV 3, Windows 28")
+}
+
+/// Un enlace de carpeta como los de Windows (*junction*), que no pide ser administrador.
+fn junction(link: str, target: str) -> bool needs { std.sys.Process } {
+    run("cmd.exe", ["/c", "mklink", "/J", native(link), native(target)]).is_some()
+}
+
+test "mide lo que ocupa, cuenta una vez los enlaces duros y no sigue los de carpeta" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = "${slashes(std.sys.Fs.resolve(dir.path())?)}/raiz"
+        let out = "${slashes(std.sys.Fs.resolve(dir.path())?)}/fuera"
+        put_sized(root, "a/grande", 3000000)?
+        put_sized(root, "a/b/mediano", 1500000)?
+        put_sized(root, "a/b/日本-🚀", 10)?
+        put_sized(out, "ajeno", 50000000)?
+        let p = Progress.new()
+        let before = scan(root, p)
+        assert before.files == 3u32
+        // Se ocupa por bloques: algo más que el contenido, nunca menos ni mucho más.
+        assert before.bytes >= 4500000 && before.bytes < 4500000 + 3 * 65536
+        assert detail("$root/a/b").find("日本-🚀").is_some()
+
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$root/a/grande"), std.path.OsPath.from_str("$root/a/b/copia"))?
+        assert junction("$root/enlace", out)
+        assert junction("$root/a/vuelta", root)
+        let after = scan(root, Progress.new())
+        std.r#test.assert_eq("enlace duro", after.files, 4u32)
+        std.r#test.assert_eq("mismo peso", after.bytes, before.bytes)
+        assert after.find("enlace").is_none()
+
+        // Al entrar en un enlace a mano tampoco se llega a su destino.
+        assert detail("$root/enlace").bytes == 0
+        let rows = listing(root, after, false)
+        for r in rows { if r.name == "enlace" { assert r.is_dir && r.bytes == 0 } }
+        std.r#test.assert_eq("filas", rows.len(), 2)
+    }
+}
+
+test "un archivo comprimido pesa lo que ocupa" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = slashes(std.sys.Fs.resolve(dir.path())?)
+        put_sized(root, "x", 8000000)?
+        assert run("compact.exe", ["/c", native("$root/x")]).is_some()
+        assert scan(root, Progress.new()).bytes < 4000000
+    }
+}
+
+test "lee rutas de más de 260 letras" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = slashes(std.sys.Fs.resolve(dir.path())?)
+        let deep = ""
+        for _i in 0..6u64 { deep.push("una-carpeta-con-un-nombre-bastante-largo-para-llegar-al-limite/") }
+        put_sized(root, "${deep}x", 2000000)?
+        let p = Progress.new()
+        assert scan(root, p).bytes >= 2000000
+        assert p.denied.load(.Relaxed) == 0
+    }
+}
+
+test "una carpeta que no existe no se inventa" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
+        let p = Progress.new()
+        assert scan("C:/no-existe-jamas-akaname", p).bytes == 0
+        assert p.denied.load(.Relaxed) == 1
+    }
+}
+
+test "la unidad de tu carpeta personal aparece con su tamaño" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, Mac, Win } {
+        let home = personal()
+        let boot: u64 = 0
+        for d in disks() {
+            assert d.mount.len() == 2 && d.total > d.free && !d.name.is_empty()
+            if is_boot(d.mount, home) { boot = boot + 1 }
+        }
+        assert boot == 1
+    }
+}
+
+test "en Windows nada borra: responde que todavía no y todo sigue ahí" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        sample_home(home)?
+        let path = "$home/DEV/tienda/node_modules"
+        for action in [Action.Delete, Action.Trash, Action.EmptyTrash, Action.Docker, Action.App("a.b"), Action.Simulator("x")] {
+            let item = Item { title: "x", paths: [path.clone()], action: action.clone() }
+            seal(mut item)
+            std.r#test.assert_eq("clean", clean(item, home, []) ?? "", NOT_YET)
+        }
+        std.r#test.assert_eq("delete", delete(path, home) ?? "", NOT_YET)
+        std.r#test.assert_eq("trash", trash(path, home) ?? "", NOT_YET)
+        std.r#test.assert_eq("remove", remove(path) ?? "", NOT_YET)
+        std.r#test.assert_eq("uninstall", uninstall([path.clone()], "a.b", home) { _p => true } ?? "", NOT_YET)
+        assert !cleanable(path, home) && protected(path, home).is_some() && !move_to_trash(path)
+        assert exists("$path/a/x.js")
+
+        // Ni desde la ventana: el menú solo mira, y aunque llegara una pregunta aceptada, no se borra.
+        let s = app(home)
+        settle(mut s)
+        let (x, y) = spot(s, "$home/DEV")?
+        tap(mut s, .MapClick { x, y })
+        std.r#test.assert_eq("abre", s.explore.path, "$home/DEV")
+        let (x, y) = spot(s, "$home/DEV/tienda")?
+        tap(mut s, .MapMenu { x, y, at_x: 0.0, at_y: 0.0 })
+        let .Some(menu) = s.menu else { fail std.NotFound {} }
+        let labels: Vec<str> = []
+        for e in menu.entries { labels.push(e.label.clone()) }
+        std.r#test.assert_eq("menú", std.text.join(labels, ", "), "Abrir, Mostrar en el Explorador, Copiar ruta")
+        tap(mut s, .Copy { path: "$home/DEV" })
+        assert !(s.clipboard ?? "/").contains("/")
+        tap(mut s, .Ask { items: [Item { title: "x", paths: [path.clone()] }] })
+        tap(mut s, .Accept)
+        let .Some(n) = s.notice else { fail std.NotFound {} }
+        assert n.errors.len() == 1 && n.errors[0].contains(NOT_YET)
+        assert exists("$path/a/x.js")
+    }
+}
+
+test "en Windows se va de Inicio a Explorar con el ratón y el teclado" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        sample_home(home)?
+        let s = app(home)
+        settle(mut s)
+        let w = ui.Scene.open<Msg>(4096, s.w, s.h)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Move { x: 60.0, y: 66.0 }, draw, take)
+        w.input_with(mut s, .Down { x: 60.0, y: 66.0 }, draw, take)
+        w.input_with(mut s, .Up { x: 60.0, y: 66.0 }, draw, take)
+        assert s.screen == Screen.Home
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Key { key: .Tab }, draw, take)
+        std.r#test.assert_eq("voz", w.a11y.speak(w.focused()), "Explorar, button")
+        w.input_with(mut s, .Key { key: .Enter }, draw, take)
+        assert s.screen == Screen.Explore
+    }
+}

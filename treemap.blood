@@ -180,6 +180,8 @@ pub fn place_name(path: str, home: str) -> str {
     if (std.path.parent(path) ?? "") == home {
         let known = match leaf(path) {
             "Library" => "Datos de apps (Library)",
+            "AppData" => "Datos de apps (AppData)",
+            "Videos" => "Vídeos",
             "Downloads" => "Descargas",
             "Documents" => "Documentos",
             "Desktop" => "Escritorio",
@@ -189,6 +191,14 @@ pub fn place_name(path: str, home: str) -> str {
             _ => "",
         }
         if !known.is_empty() { return known.clone() }
+    }
+    if std.os.windows() {
+        let rest = path.find("/") ?? path.len()
+        return match path[rest..path.len()] {
+            "/Program Files" => "Programas",
+            "/Program Files (x86)" => "Programas (x86)",
+            _ => leaf(path),
+        }
     }
     match path {
         "/Applications" => "Aplicaciones",
@@ -209,7 +219,7 @@ pub fn home_blocks(tree: Node, mount: str, home: str, missing: u64) -> Vec<Block
     let .Some(mine) = tree.find(rel) else { return folder_blocks(tree, mount) }
     let blocks: Vec<Block> = []
     let hidden = Block { label: "Carpetas ocultas", bytes: 0 }
-    let system = Block { label: "macOS", bytes: 0 }
+    let system = Block { label: os_name(), bytes: 0 }
     for c in mine.children {
         let path = std.path.join(home, c.name)
         if c.name.starts_with(".") { add_to(mut hidden, block_of(c, path, c.name, .None, false, LEVELS - 1)) }
@@ -218,14 +228,14 @@ pub fn home_blocks(tree: Node, mount: str, home: str, missing: u64) -> Vec<Block
     for c in tree.children {
         let path = std.path.join(mount, c.name)
         if home == mount || under(home, path) { continue }
-        if mount != "/" || one_of(path, ["/Applications", "/opt"]) { blocks.push(block_of(c, path, place_name(path, home), .None, false, LEVELS)) }
+        if if std.os.windows() { !owned_by_windows(c.name) } else { mount != "/" || one_of(path, ["/Applications", "/opt"]) } { blocks.push(block_of(c, path, place_name(path, home), .None, false, LEVELS)) }
         else { add_to(mut system, block_of(c, path, c.name, .None, false, LEVELS - 1)) }
     }
     blocks.push(move hidden)
     blocks.sort_by { a, b => b.bytes.cmp(a.bytes) }
     for i in 0..std.num.min(blocks.len(), 8) { paint_block(mut blocks[i], i.to_u8()) }
     blocks.push(move system)
-    blocks.push(Block { label: "Sin acceso y memoria virtual", bytes: missing })
+    blocks.push(Block { label: if std.os.windows() { "Sin acceso" } else { "Sin acceso y memoria virtual" }, bytes: missing })
     blocks.retain { b => b.bytes > 0 }
     blocks
 }

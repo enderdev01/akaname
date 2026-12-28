@@ -39,7 +39,8 @@ pub struct AppUse {
 pub struct Sample { processes: Vec<Process>, at_ns: u64 }
 
 /// Los procesos de esta cuenta. Los del sistema piden permisos de administrador.
-pub fn sample() -> Sample needs { Mac, std.sys.Clock } {
+pub fn sample() -> Sample needs { Mac, Win, std.sys.Clock } {
+    if std.os.windows() { return Sample { processes: [], at_ns: std.sys.Clock.now() } }
     let base: Vec<u32> = [1u32, 1u32]
     let _ = Mac.mach_timebase_info(mut base)
     let (numer, denom) = (base[0].to_u64(), std.num.max(base[1].to_u64(), 1))
@@ -134,7 +135,8 @@ pub fn group(now: Sample, before: Option<Sample>, running: [Running]) -> Vec<App
 }
 
 /// Memoria física del equipo y la que macOS sacó a disco porque no alcanzaba.
-pub fn memory() -> (u64, u64) needs { Mac } {
+pub fn memory() -> (u64, u64) needs { Mac, Win } {
+    if std.os.windows() { return (0, 0) }
     let total: Vec<u8> = Vec.filled(8, 0u8)
     let swap: Vec<u8> = Vec.filled(32, 0u8)
     let size: u64 = 8

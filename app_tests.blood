@@ -26,12 +26,12 @@ fn sample_home(home: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.Io
     dated(home, ".cache/modelos/x", 8000010, 0)?
 }
 
-fn app(home: str) -> State needs { std.sys.Fs, std.sys.Clock, Mac } {
+fn app(home: str) -> State needs { std.sys.Fs, std.sys.Clock, Mac, Win } {
     State.new(home, false, [Disk { name: "Macintosh HD", mount: home.clone(), total: 494000000000, free: 15000000000 }], true, Scheme.new(true))
 }
 
 /// Hace todo lo pendiente en este mismo hilo.
-fn settle(mut s: State) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit, std.tasks.Tasks } {
+fn settle(mut s: State) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, Win, AppKit, std.tasks.Tasks } {
     let p = Progress.new()
     let stop = std.sync.Atomic.new(false)
     while !s.jobs.is_empty() {
@@ -44,7 +44,7 @@ fn settle(mut s: State) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.
     }
 }
 
-fn tap(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit, std.tasks.Tasks } {
+fn tap(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, Win, AppKit, std.tasks.Tasks } {
     s.apply(move msg)
     settle(mut s)
 }
@@ -56,7 +56,7 @@ fn spot(s: State, path: str) -> (f32, f32) fails { std.NotFound } {
 }
 
 /// Pulsa la opción del menú que empieza así.
-fn choose(mut s: State, label: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, AppKit, std.tasks.Tasks } fails { std.NotFound } {
+fn choose(mut s: State, label: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, Win, AppKit, std.tasks.Tasks } fails { std.NotFound } {
     let .Some(menu) = s.menu.take() else { fail std.NotFound {} }
     for e in move menu.entries {
         if !e.label.starts_with(label) { continue }
@@ -74,10 +74,11 @@ fn selected(s: State) -> str {
 }
 
 test "se recorre el mapa y se limpia un proyecto con el menú" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         sample_home(home)?
         let s = app(home)
         settle(mut s)
@@ -97,10 +98,11 @@ test "se recorre el mapa y se limpia un proyecto con el menú" {
 }
 
 test "desarrollo limpia por tipo y respeta el plazo" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         sample_home(home)?
         let s = app(home)
         settle(mut s)
@@ -121,10 +123,10 @@ test "desarrollo limpia por tipo y respeta el plazo" {
 }
 
 test "el trackpad y el teclado recorren el historial" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         sample_home(home)?
         let s = app(home)
         settle(mut s)
@@ -145,13 +147,13 @@ test "el trackpad y el teclado recorren el historial" {
 }
 
 test "al reabrir pronto vale el análisis guardado, salvo que se haya limpiado" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         let files = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move files) ?? () }
-        let file = "${files.path()}/disco.bin"
+        let file = "${slashes(files.path())}/disco.bin"
         sample_home(home)?
         let s = app(home)
         s.jobs.clear()
@@ -172,10 +174,11 @@ test "al reabrir pronto vale el análisis guardado, salvo que se haya limpiado" 
 }
 
 test "lo protegido no se puede mandar a la Papelera" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         sample_home(home)?
         let s = app(home)
         settle(mut s)
@@ -196,10 +199,10 @@ fn half(home: str, bytes: u64) -> Node {
 }
 
 test "mientras mide se puede mirar, pero no limpiar lo que va a medias" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         sample_home(home)?
         let s = app(home)
         let scan = std.mem.take(mut s.jobs)
@@ -225,7 +228,7 @@ test "mientras mide se puede mirar, pero no limpiar lo que va a medias" {
         let (x, y) = spot(s, "$home/DEV")?
         s.apply(.MapMenu { x, y, at_x: 0.0, at_y: 0.0 })
         let .Some(menu) = s.menu else { fail std.NotFound {} }
-        std.r#test.assert_eq("motivo", menu.note, "Aún la estoy midiendo")
+        if !std.os.windows() { std.r#test.assert_eq("motivo", menu.note, "Aún la estoy midiendo") }
         for e in menu.entries { assert !(e.msg is .Some(.Ask { .. })) }
 
         // La lista enseña todo lo que hay y dice lo que falta.
@@ -254,7 +257,7 @@ test "mientras mide se puede mirar, pero no limpiar lo que va a medias" {
 }
 
 test "el avance sigue al reloj y nunca retrocede" {
-    provide { std.sys.Host, std.os.Libc, Mac } {
+    provide { std.sys.Host, std.os.Libc, Mac, Win } {
         let s = State.new("/x", false, [Disk { name: "Disco", mount: "/", total: 0, free: 0, items: 9806854 }], true, Scheme.new(true))
         let start = s.scan_start
         // Medido en un disco real de 80 s: segundos, archivos, carpetas.

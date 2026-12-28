@@ -9,7 +9,7 @@ fn aged(home: str, path: str, days: u64) needs { std.sys.Fs, std.sys.Clock } fai
 }
 
 fn search(home: str, idle_days: u32) -> Findings
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac, AppKit, std.os.Libc, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac, Win, AppKit, std.os.Libc, std.tasks.Tasks } {
     let p = Progress.new()
     let tree = scan(home, p)
     let found = find(tree, home, home, false, true, InUse.now())
@@ -25,10 +25,11 @@ fn chosen(found: Findings) -> str {
 }
 
 test "sugiere proyectos sin tocar según el plazo" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         for (name, days) in [("viejo", 90u64), ("mes-y-medio", 45u64), ("activo", 2u64)] {
             aged(home, "DEV/$name/package.json", days)?
             aged(home, "DEV/$name/package-lock.json", days)?
@@ -42,10 +43,11 @@ test "sugiere proyectos sin tocar según el plazo" {
 }
 
 test "tocar cualquier parte del repositorio lo mantiene vivo" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         aged(home, "DEV/mono/.git/HEAD", 200)?
         aged(home, "DEV/mono/apps/web/package.json", 200)?
         aged(home, "DEV/mono/apps/web/.next/x", 200)?
@@ -59,10 +61,11 @@ test "tocar cualquier parte del repositorio lo mantiene vivo" {
 }
 
 test "separa la caché por app y no toca sus datos" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         for path in ["Library/Caches/com.ejemplo.una/x", "Library/Caches/com.apple.Safari/x", "Library/Application Support/Otra/Default/Cache/x",
             "Library/Application Support/Otra/Default/Preferences", "Library/Application Support/Otra/Default/Historial"] { aged(home, path, 0)? }
         let found = search(home, 60u32)
@@ -89,10 +92,11 @@ test "lee las salidas de Docker y simctl" {
 }
 
 test "limpiar borra lo elegido, respeta el resto y se detiene si empezaron a trabajar ahí" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         for path in ["DEV/web/package.json", "DEV/web/src/main.ts", "DEV/web/node_modules/a/x", "Documents/tesis.txt"] { put(home, path)? }
         std.sys.Fs.symlink("$home/Documents", "$home/DEV/web/node_modules/enlace")?
         let item = Item { title: "web", idle_days: .Some(90u32), paths: ["$home/DEV/web/node_modules"] }
@@ -112,10 +116,10 @@ test "limpiar borra lo elegido, respeta el resto y se detiene si empezaron a tra
 }
 
 test "el análisis guardado vuelve igual y uno dañado se descarta" {
-    provide { std.sys.Host, std.os.Libc, Mac, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         put(home, "DEV/web/package.json")?
         put_sized(home, "DEV/web/node_modules/a/ñandú.bin", 2000000)?
         let p = Progress.new()
@@ -140,17 +144,19 @@ test "el análisis guardado vuelve igual y uno dañado se descarta" {
 }
 
 test "el disco de arranque aparece primero" {
-    provide { std.sys.Host, Mac } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, Mac, Win } {
         let found = disks()
         assert !found.is_empty() && found[0].mount == "/" && found[0].total > found[0].free
     }
 }
 
 test "si algo cambia de sitio tras confirmar, no se borra" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         for path in ["DEV/web/package.json", "DEV/web/node_modules/a/x"] { put(home, path)? }
         let item = Item { title: "web", paths: ["$home/DEV/web/node_modules"] }
         seal(mut item)
@@ -169,10 +175,11 @@ fn put_app(home: str, name: str, id: str) needs { std.sys.Fs } fails { std.sys.I
 }
 
 test "desinstalar quita la app y luego sus datos, y sin quitar la app no toca nada" {
-    provide { std.sys.Host, std.os.Libc, Mac, AppKit, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = std.sys.Fs.resolve(dir.path())?
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         let id = "dev.prueba.ejemplo"
         put_app(home, "Ejemplo", id)?
         for path in ["Library/Preferences/$id.plist", "Library/Application Support/Ejemplo/datos", "Library/Caches/$id/x", "Library/Caches/$id.otra/x", "Library/Preferences/otra.plist", "Fuera/x"] { put(home, path)? }

@@ -2,7 +2,7 @@ namespace limpia_blood
 
 // Cada cambio del estado. Nunca borra: solo prepara el `Job` que lo hará tras confirmar.
 
-pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, Mac } {
+pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, Mac, Win } {
     match move msg {
         .Show { screen } => {
             if screen == Screen.Explore { let path = s.explore.path.clone(); s.navigate(path) }
@@ -13,7 +13,7 @@ pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Cloc
         .Forward => s.go_forward()
         .Up => s.go_up()
         .Reveal { path } => { s.menu = .None; s.jobs.push(.Reveal { path }) }
-        .Copy { path } => { s.menu = .None; s.clipboard = .Some(path) }
+        .Copy { path } => { s.menu = .None; s.clipboard = .Some(native(path)) }
         .Ask { items } => { s.menu = .None; if s.work.is_none() { s.ask = .Some(question(move items, s.home)) } }
         .Uninstall { path } => { s.menu = .None; if s.work.is_none() { s.jobs.push(.Inspect { path, home: s.home.clone() }) } }
         .ToggleData => {
@@ -251,7 +251,7 @@ fn bare(n: Node) -> Node {
 
 // ---- Lo que llega de otros hilos
 
-pub fn State.receive(mut s: State, move event: Event) needs { std.sys.Fs, std.sys.Clock, Mac } {
+pub fn State.receive(mut s: State, move event: Event) needs { std.sys.Fs, std.sys.Clock, Mac, Win } {
     match move event {
         .Scanned { mount, tree, findings, denied, at } => s.scanned(mount, move tree, move findings, denied, at)
         .Partial { mount, tree, findings } => s.partial(mount, move tree, move findings)
@@ -281,7 +281,7 @@ pub fn State.receive(mut s: State, move event: Event) needs { std.sys.Fs, std.sy
     }
 }
 
-fn State.scanned(mut s: State, mount: str, move tree: Node, move findings: Option<Findings>, denied: u64, at: Option<u64>) needs { std.sys.Fs, std.sys.Clock, Mac } {
+fn State.scanned(mut s: State, mount: str, move tree: Node, move findings: Option<Findings>, denied: u64, at: Option<u64>) needs { std.sys.Fs, std.sys.Clock, Mac, Win } {
     let found: Option<u64> = .None
     for i in 0..s.disks.len() { if s.disks[i].disk.mount == mount { found = .Some(i) } }
     let .Some(i) = found else { return }
@@ -368,7 +368,7 @@ fn keep_choices(before: [Group], mut after: Vec<Group>) {
     }
 }
 
-fn State.cleaned(mut s: State, move outcomes: Vec<Outcome>, freed: u64) needs { std.sys.Fs, Mac } {
+fn State.cleaned(mut s: State, move outcomes: Vec<Outcome>, freed: u64) needs { std.sys.Fs, Mac, Win } {
     s.work = .None
     let errors: Vec<str> = []
     let trashed: u64 = 0
@@ -426,7 +426,7 @@ fn forget_items(mut groups: Vec<Group>, path: str) {
     groups.retain { g => !g.items.is_empty() }
 }
 
-fn State.refresh_capacity(mut s: State) needs { Mac } {
+fn State.refresh_capacity(mut s: State) needs { Mac, Win } {
     if !s.real { return }
     for i in 0..s.disks.len() {
         if capacity(s.disks[i].disk.mount) is .Some(c) { s.disks[i].disk.total = c.total; s.disks[i].disk.free = c.free }
@@ -434,7 +434,7 @@ fn State.refresh_capacity(mut s: State) needs { Mac } {
 }
 
 /// Suma los discos recién conectados y quita los que ya no están.
-fn State.refresh_disks(mut s: State) needs { std.sys.Fs, Mac } {
+fn State.refresh_disks(mut s: State) needs { std.sys.Fs, Mac, Win } {
     if !s.real { return }
     let current = s.mount()
     let connected = disks()
@@ -477,11 +477,12 @@ fn State.unfinished(s: State, path: str, is_dir: bool) -> bool {
     if s.node(std.path.parent(path) ?? "/") is .Some(n) { n.partial } else { true }
 }
 
-fn State.file_menu(s: State, path: str, label: str, bytes: u64, is_dir: bool, x: f32, y: f32) -> Menu needs { std.sys.Fs, Mac } {
+fn State.file_menu(s: State, path: str, label: str, bytes: u64, is_dir: bool, x: f32, y: f32) -> Menu needs { std.sys.Fs, Mac, Win } {
     let m = Menu { x, y, title: "$label, ${size(bytes)}" }
     if is_dir { m.entries.push(MenuEntry { label: "Abrir", msg: .Some(.Open { path: path.clone() }) }) }
-    m.entries.push(MenuEntry { label: "Mostrar en el Finder", msg: .Some(.Reveal { path: path.clone() }) })
+    m.entries.push(MenuEntry { label: if std.os.windows() { "Mostrar en el Explorador" } else { "Mostrar en el Finder" }, msg: .Some(.Reveal { path: path.clone() }) })
     m.entries.push(MenuEntry { label: "Copiar ruta", msg: .Some(.Copy { path: path.clone() }) })
+    if std.os.windows() { return m }
     if s.unfinished(path, is_dir) {
         // Con el peso a medias la confirmación mentiría.
         m.note = "Aún la estoy midiendo"
@@ -521,7 +522,7 @@ fn State.file_menu(s: State, path: str, label: str, bytes: u64, is_dir: bool, x:
 }
 
 /// Algún programa trabaja dentro de esa carpeta.
-fn busy(folder: str) -> bool needs { Mac } {
+fn busy(folder: str) -> bool needs { Mac, Win } {
     for f in working_folders() { if under(f, folder) { return true } }
     false
 }

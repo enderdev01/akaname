@@ -13,10 +13,11 @@ fn put_sized(home: str, path: str, size: u64) needs { std.sys.Fs } fails { std.s
 }
 
 test "solo se borra lo que prueba ser regenerable" {
-    provide { std.sys.Host, Mac } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, Mac, Win } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = dir.path().clone()
+        let home = slashes(dir.path())
         for path in [
             "DEV/web/package.json", "DEV/web/node_modules/a/x", "DEV/web/.next/x", "DEV/web/src/x", "DEV/suelto/node_modules/x",
             "DEV/api/Cargo.toml", "DEV/api/target/x", "DEV/docs/target/x", "DEV/net/obj/project.assets.json", "DEV/net/bin/x",
@@ -51,10 +52,11 @@ test "solo se borra lo que prueba ser regenerable" {
 }
 
 test "un enlace simbólico nunca se borra" {
-    provide { std.sys.Host, Mac } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, Mac, Win } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = dir.path().clone()
+        let home = slashes(dir.path())
         put(home, "Documents/tesis/x")?
         put(home, "DEV/web/package.json")?
         std.sys.Fs.symlink("$home/Documents/tesis", "$home/DEV/web/node_modules")?
@@ -64,10 +66,11 @@ test "un enlace simbólico nunca se borra" {
 }
 
 test "lo importante está protegido de la Papelera" {
-    provide { std.sys.Host, Mac } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, Mac, Win } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = dir.path().clone()
+        let home = slashes(dir.path())
         for path in [".ssh/id", "Library/Keychains/x", "Library/Caches/app/x", "Documents/tesis/x", "DEV/web/x", "Library/Mobile Documents/a/x", "Library/Application Support/AddressBook/x", "Library/Application Support/Juego/x", "Library/Containers/com.apple.Notes/x", "Library/Algo/x", ".zshrc", "Pictures/Fotos.photoslibrary/originals/x", "Applications/Una.app/Contents/x", "DEV/Otra.app/Contents/x"] { put(home, path)? }
         for path in [".ssh", ".ssh/id", "Library", "Library/Keychains", "Library/Keychains/x", "Library/Caches", "Documents", "Library/Mobile Documents/a", "library/keychains/x", "Library/Application Support/AddressBook", "Library/Containers/com.apple.Notes", "Library/Algo/x", ".zshrc", "Pictures/Fotos.photoslibrary", "Pictures/Fotos.photoslibrary/originals", "Applications/Una.app", "Applications/Una.app/Contents", "DEV/Otra.app/Contents"] {
             std.r#test.assert_eq(path, protected("$home/$path", home).is_some(), true)
@@ -82,10 +85,11 @@ test "lo importante está protegido de la Papelera" {
 }
 
 test "borra lo regenerable y respeta el resto" {
-    provide { std.sys.Host, Mac } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, Mac, Win } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = dir.path().clone()
+        let home = slashes(dir.path())
         for path in ["DEV/web/package.json", "DEV/web/src/main.ts", "DEV/web/node_modules/a/b/c/x", "Documents/tesis.txt", "DEV/suelto/node_modules/a/x"] { put(home, path)? }
         std.sys.Fs.symlink("$home/Documents", "$home/DEV/web/node_modules/enlace")?
 
@@ -102,10 +106,11 @@ test "borra lo regenerable y respeta el resto" {
 }
 
 test "mide igual que du y cuenta una vez enlaces duros y clones" {
-    provide { std.sys.Host, std.os.Libc, Mac, std.tasks.PoolTasks } {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let root = dir.path().clone()
+        let root = slashes(dir.path())
         put_sized(root, "a/grande", 3000000)?
         put_sized(root, "a/b/mediano", 1500000)?
         put_sized(root, "a/b/日本-🚀", 10)?
@@ -134,10 +139,10 @@ test "mide igual que du y cuenta una vez enlaces duros y clones" {
 }
 
 test "quitar descuenta en toda la ruta" {
-    provide { std.sys.Host, std.os.Libc, Mac, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let root = dir.path().clone()
+        let root = slashes(dir.path())
         put_sized(root, "a/b/x", 2000000)?
         put_sized(root, "a/y", 4000000)?
         let p = Progress.new()
@@ -152,7 +157,7 @@ test "quitar descuenta en toda la ruta" {
 }
 
 /// Lee la siguiente carpeta como lo haría un hilo. Falso si no queda ninguna.
-fn step(mut b: Board, p: Progress, once: std.sync.Mutex<Set<Shared>>, mut buf: Vec<u8>) -> Option<str> needs { Mac, std.os.Libc, std.sys.Fs } {
+fn step(mut b: Board, p: Progress, once: std.sync.Mutex<Set<Shared>>, mut buf: Vec<u8>) -> Option<str> needs { Mac, Win, std.os.Libc, std.sys.Fs } {
     let .Some(todo) = b.next() else { return .None }
     let path = todo.path.clone()
     b.add(read_folder(move todo, p, once, KEEP_BYTES, mut buf))
@@ -160,10 +165,10 @@ fn step(mut b: Board, p: Progress, once: std.sync.Mutex<Set<Shared>>, mut buf: V
 }
 
 test "mide primero la carpeta personal y cada copia solo crece" {
-    provide { std.sys.Host, std.os.Libc, Mac, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let root = dir.path().clone()
+        let root = slashes(dir.path())
         let home = "$root/Users/yo"
         let weight: u64 = 1000000
         for path in ["System/a/x", "Applications/App/x", "Users/otra/x", "Users/yo/DEV/web/x", "Users/yo/DEV/web/node_modules/a/x", "Users/yo/Music/b/x"] {

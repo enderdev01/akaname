@@ -71,7 +71,7 @@ pub fn run(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
 /// Qué carpetas están usando los programas abiertos.
 pub struct InUse { folders: Vec<str>, commands: str }
 
-pub fn InUse.now() -> InUse needs { Mac, std.sys.Process } {
+pub fn InUse.now() -> InUse needs { Mac, Win, std.sys.Process } {
     InUse { folders: working_folders(), commands: run("/bin/ps", ["-axww", "-o", "command="]) ?? "" }
 }
 
@@ -85,7 +85,7 @@ struct Search { home: str, in_use: InUse, open_apps: Vec<str> }
 
 /// `fresh`: el árbol es de ahora y no el guardado. Solo entonces se pregunta a simctl y a Docker, que tardan segundos.
 pub fn find(tree: Node, mount: str, home: str, real: bool, fresh: bool, move in_use: InUse) -> Findings
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac, AppKit } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac, Win, AppKit } {
     let .Some(rel) = relative_to(home, mount) else { return Findings {} }
     let .Some(root) = tree.find(rel) else { return Findings {} }
     let open_apps: Vec<str> = []
@@ -289,7 +289,7 @@ fn docker_reclaimable(output: str) -> u64 {
 
 struct Cache { owner: str, path: str, bytes: u64 }
 
-fn add_cache(s: Search, owner: str, move path: str, bytes: u64, mut found: Vec<Cache>) needs { std.sys.Fs, Mac } {
+fn add_cache(s: Search, owner: str, move path: str, bytes: u64, mut found: Vec<Cache>) needs { std.sys.Fs, Mac, Win } {
     // La propia guarda el último análisis, para abrir al instante.
     if owner.starts_with(APP_ID) || !cleanable(path, s.home) { return }
     let rel = relative_to(path, s.home) ?? ""
@@ -297,13 +297,13 @@ fn add_cache(s: Search, owner: str, move path: str, bytes: u64, mut found: Vec<C
     found.push(Cache { owner: owner.clone(), path, bytes })
 }
 
-fn support_caches(s: Search, owner: str, node: Node, path: str, depth: u64, mut found: Vec<Cache>) needs { std.sys.Fs, Mac } {
+fn support_caches(s: Search, owner: str, node: Node, path: str, depth: u64, mut found: Vec<Cache>) needs { std.sys.Fs, Mac, Win } {
     if cleanable(path, s.home) { add_cache(s, owner, path.clone(), node.bytes, mut found); return }
     if depth == 0 { return }
     for c in node.children { if c.is_dir { support_caches(s, owner, c, std.path.join(path, c.name), depth - 1, mut found) } }
 }
 
-fn app_caches(s: Search, root: Node) -> Group needs { std.sys.Fs, Mac, AppKit } {
+fn app_caches(s: Search, root: Node) -> Group needs { std.sys.Fs, Mac, Win, AppKit } {
     let found: Vec<Cache> = []
     if root.find("Library/Caches") is .Some(n) {
         for o in n.children { add_cache(s, o.name, "${s.home}/Library/Caches/${o.name}", o.bytes, mut found) }
