@@ -1,0 +1,327 @@
+namespace limpia_blood
+
+// Qué se puede quitar en Windows y con qué prueba. Se permite por lista: lo que no se conoce, se queda.
+// Aquí no se borra nada; `clean.blood` vuelve a preguntar a estas reglas justo antes de hacerlo.
+
+/// Carpetas de la raíz de una unidad donde se guardan proyectos, como «C:/DEV».
+const PROJECT_ROOTS: [str; 17] = ["dev", "develop", "developer", "development", "desarrollo", "projects", "proyectos", "code", "codigo", "código", "src", "source", "repos", "git", "github", "workspace", "workspaces"]
+
+/// Copias en la nube: borrarlas aquí las borra en todas partes.
+fn in_cloud(first: str) -> bool {
+    let low = first.lower()
+    low.starts_with("onedrive") || low == "iclouddrive"
+}
+
+/// `C:/algo`: letra, dos puntos y barra.
+fn has_drive(path: str) -> bool { path.len() > 3 && path.byte(1) == 58u8 && path.byte(2) == 47u8 }
+
+/// Desde dónde se buscan los proyectos de `path`: tu carpeta personal o la raíz de una unidad. Nada si ahí no se buscan.
+pub fn project_base(path: str, home: str) -> Option<str> {
+    if relative_to(path, home) is .Some(rel) {
+        let parts = rel.split("/")
+        return if !rel.is_empty() && may_hold_projects(parts[0]) { .Some(home.clone()) } else { .None }
+    }
+    if !std.os.windows() || !has_drive(path) { return .None }
+    let parts = path.split("/")
+    if parts.len() > 2 && one_of(parts[1].lower(), PROJECT_ROOTS) { .Some(parts[0].clone()) } else { .None }
+}
+
+/// Un navegador: dónde guarda sus perfiles y con qué programa.
+pub struct Browser { name: str, folder: str, exe: str }
+
+/// Edge no está: `Local/Microsoft` no se toca. Los perfiles de Firefox están en `Roaming`, que tampoco.
+pub fn browsers() -> Vec<Browser> {
+    [
+        Browser { name: "Google Chrome", folder: "AppData/Local/Google/Chrome/User Data", exe: "chrome.exe" },
+        Browser { name: "Brave", folder: "AppData/Local/BraveSoftware/Brave-Browser/User Data", exe: "brave.exe" },
+        Browser { name: "Vivaldi", folder: "AppData/Local/Vivaldi/User Data", exe: "vivaldi.exe" },
+    ]
+}
+
+const FIREFOX: str = "AppData/Local/Mozilla/Firefox/Profiles"
+const DUMPS: str = "AppData/Local/CrashDumps"
+
+fn win_tool_caches() -> Vec<ToolCache> {
+    let again = "Se descarga otra vez al instalar"
+    let slow = "La próxima compilación tardará más"
+    [
+        ToolCache { path: "AppData/Local/npm-cache/_npx", title: "npx", restore: "Se descarga otra vez al usar npx" },
+        ToolCache { path: "AppData/Local/npm-cache/_cacache", title: "npm", restore: again.clone() },
+        ToolCache { path: "AppData/Local/pnpm/store", title: "pnpm, almacén", restore: again.clone() },
+        ToolCache { path: "AppData/Local/pnpm-cache", title: "pnpm, caché", restore: again.clone() },
+        ToolCache { path: "AppData/Local/Yarn/Cache", title: "Yarn", restore: again.clone() },
+        ToolCache { path: ".bun/install/cache", title: "Bun", restore: again.clone() },
+        ToolCache { path: ".gradle/caches", title: "Gradle", restore: slow.clone() },
+        ToolCache { path: ".cargo/registry", title: "Cargo", restore: "Se descarga otra vez al compilar" },
+        ToolCache { path: "AppData/Local/uv/cache", title: "uv", restore: again.clone() },
+        ToolCache { path: "AppData/Local/pip/cache", title: "pip", restore: again.clone() },
+        ToolCache { path: "AppData/Local/go-build", title: "Go", restore: slow.clone() },
+        ToolCache { path: ".nuget/packages", title: "NuGet, paquetes", restore: "Se descarga otra vez con dotnet restore" },
+        ToolCache { path: "AppData/Local/NuGet/v3-cache", title: "NuGet, caché", restore: again.clone() },
+        ToolCache { path: "AppData/Local/Composer/files", title: "Composer", restore: again.clone() },
+        ToolCache { path: "AppData/Local/electron/Cache", title: "Electron", restore: again.clone() },
+        ToolCache { path: "AppData/Local/node-gyp/Cache", title: "node-gyp", restore: again.clone() },
+        ToolCache { path: "AppData/Local/Unity/cache", title: "Unity, paquetes", restore: "Se descarga otra vez al abrir un proyecto" },
+        ToolCache { path: "AppData/Local/ms-playwright", title: "Navegadores de Playwright", restore: "Requiere npx playwright install", suggested: false },
+    ]
+}
+
+/// Lo que la tarjeta gráfica preparó para cada juego. No se sugiere: la primera partida irá a tirones.
+fn shader_caches() -> Vec<ToolCache> {
+    let why = "Cada juego lo prepara otra vez: la primera partida puede ir a tirones"
+    let list: Vec<ToolCache> = []
+    for (path, title) in [
+        ("AppData/Local/NVIDIA/DXCache", "NVIDIA, DirectX"), ("AppData/Local/NVIDIA/GLCache", "NVIDIA, OpenGL"),
+        ("AppData/LocalLow/NVIDIA/PerDriverVersion/DXCache", "NVIDIA, por controlador"),
+        ("AppData/Local/AMD/DxCache", "AMD, DirectX"), ("AppData/Local/AMD/DxcCache", "AMD, DirectX 12"), ("AppData/Local/AMD/VkCache", "AMD, Vulkan"),
+        ("AppData/Local/D3DSCache", "DirectX"),
+    ] { list.push(ToolCache { path: path.clone(), title: title.clone(), restore: why.clone(), suggested: false }) }
+    list
+}
+
+/// Una caché dentro de un navegador conocido: en su carpeta de datos o en un perfil, con otra señal de Chromium al lado.
+fn browser_cache(path: str, rel: str) -> bool needs { std.sys.Fs } {
+    if relative_to(rel, FIREFOX) is .Some(inner) {
+        let parts = inner.split("/")
+        return parts.len() == 2 && parts[1] == "cache2"
+    }
+    for b in browsers() {
+        let .Some(inner) = relative_to(rel, b.folder) else { continue }
+        let parts = inner.split("/")
+        let name = parts[parts.len() - 1]
+        if parts.len() > 2 || !one_of(name, CHROMIUM_CACHES) { return false }
+        for proof in CHROMIUM_PROOFS { if proof != name && exists(std.path.join(std.path.parent(path) ?? "", proof)) { return true } }
+    }
+    false
+}
+
+fn browser_cookie(rel: str) -> bool {
+    if !one_of(leaf(rel), COOKIE_FILES) { return false }
+    for b in browsers() {
+        let .Some(inner) = relative_to(rel, b.folder) else { continue }
+        let parts = inner.split("/")
+        return parts.len() == 2 || parts.len() == 3 && parts[1] == "Network"
+    }
+    false
+}
+
+/// Lo único que se borra sin pasar por la Papelera.
+fn win_cleanable(path: str, home: str) -> bool needs { std.sys.Fs, Mac, Win } {
+    if !has_drive(path) || !is_canonical(path) { return false }
+    if project_base(path, home).is_some() {
+        // Una app de Electron instalada trae su `package.json` y su `node_modules`: sin ellos deja de abrir.
+        if "${path.lower()}/".contains("/resources/app/") { return false }
+        return artifact(std.path.parent(path) ?? "", leaf(path)).is_some()
+    }
+    let .Some(rel) = relative_to(path, home) else { return false }
+    // Windows no distingue mayúsculas y cada versión de una herramienta escribe las suyas.
+    let low = rel.lower()
+    for c in win_tool_caches() { if c.path.lower() == low { return true } }
+    for c in shader_caches() { if c.path.lower() == low { return true } }
+    if relative_to(rel, DUMPS) is .Some(inner) { return !inner.contains("/") && inner.lower().ends_with(".dmp") }
+    browser_cookie(rel) || browser_cache(path, rel)
+}
+
+/// El programa que usa esa ruta: con él abierto, no se toca.
+fn win_owner(rel: str) -> Option<Browser> {
+    for b in browsers() { if under(rel, b.folder) { return .Some(b.clone()) } }
+    if under(rel, FIREFOX) { return .Some(Browser { name: "Firefox", folder: FIREFOX, exe: "firefox.exe" }) }
+    .None
+}
+
+/// Por qué no se puede limpiar ahora mismo, según lo que está abierto.
+fn win_busy(paths: [str], home: str) -> Option<str> needs { Win } {
+    let open = win_processes(false)
+    for p in paths {
+        let low = p.lower()
+        let owner = win_owner(relative_to(p, home) ?? "")
+        for r in open {
+            let exe = r.path.lower()
+            if under(exe, low) { return .Some("${stem(r.path)} está abierto. Ciérralo y vuelve a intentarlo") }
+            if owner is .Some(b) { if leaf(exe) == b.exe { return .Some("${b.name} está abierto. Ciérralo y vuelve a intentarlo") } }
+        }
+    }
+    .None
+}
+
+const HOME_FOLDERS: [str; 18] = ["appdata", "desktop", "documents", "downloads", "music", "pictures", "videos", "favorites", "links", "contacts", "searches", "saved games", "3d objects", "application data", "local settings", "scoop", ".config", ".local"]
+const PROGRAM_FOLDERS: [str; 6] = ["program files", "program files (x86)", "program files (arm)", "windowsapps", "xboxgames", "steamlibrary"]
+
+/// Por qué no se puede mandar a la Papelera, o nada si se puede.
+fn win_protected(path: str, home: str) -> Option<str> needs { Win } {
+    if under(home, path) { return .Some("Contiene tu carpeta personal") }
+    if !has_drive(path) { return .Some("Es una unidad entera") }
+    if win_canonical(path) != path { return .Some("Es un enlace a otro lugar") }
+    let parts = path.lower().split("/")
+    for p in parts { if p == "steamapps" { return .Some("Es de Steam: desinstala el juego desde ahí") } }
+    // Los perfiles guardan esto en su raíz, y sin ello no se abre la sesión.
+    if parts[parts.len() - 1].starts_with("ntuser.") { return .Some("Guarda tu sesión de Windows") }
+
+    if relative_to(path, home) is .Some(rel) {
+        let inner = rel.lower().split("/")
+        if in_cloud(inner[0]) { return .Some("Está en la nube: se borraría en todos tus equipos") }
+        if one_of(inner[0], SECRETS) { return .Some("Guarda tus llaves o tu configuración") }
+        if inner.len() == 1 && one_of(inner[0], HOME_FOLDERS) { return .Some("Windows la necesita. Entra y elige qué borrar") }
+        if inner[0] == "appdata" || inner[0] == "application data" || inner[0] == "local settings" { return .Some("Guarda datos de tus apps") }
+    } else {
+        let top = parts[1].clone()
+        if owned_by_windows(top) || one_of(top, ["users", "onedrivetemp", "boot", "efi", "intel", "amd", "nvidia"]) { return .Some("Es parte de Windows") }
+        if one_of(top, PROGRAM_FOLDERS) { return .Some("Es de un programa: hay que desinstalarlo") }
+        if top.starts_with(".") { return .Some("La usa Windows en ese disco") }
+        // En la unidad de Windows, solo dentro de tus carpetas de proyectos: lo demás suelen ser programas.
+        if parts[0] == home.lower().split("/")[0] && (parts.len() < 3 || !one_of(top, PROJECT_ROOTS)) { return .Some("No es de tu carpeta personal. Puede ser de un programa") }
+    }
+    for p in win_programs() {
+        let folder = p.folder.lower()
+        if folder.is_empty() { continue }
+        if under(path.lower(), folder) { return .Some("Es de «${p.name}»: hay que desinstalarlo") }
+        if under(folder, path.lower()) { return .Some("Dentro está instalado «${p.name}»") }
+    }
+    .None
+}
+
+/// Un programa como lo registró su instalador.
+pub struct Program { id: str, name: str, folder: str }
+
+/// El programa instalado justo en esa carpeta. Si dos dicen ser el dueño, ninguno.
+pub fn program_at(path: str) -> Option<Program> needs { Win } {
+    if !has_drive(path) { return .None }
+    let low = path.lower()
+    let top = low.split("/")
+    // Estas las comparten todos, aunque alguno diga que son suyas.
+    if top.len() == 2 && (one_of(top[1], PROGRAM_FOLDERS) || owned_by_windows(top[1]) || top[1] == "users") { return .None }
+    let found: Option<Program> = .None
+    for p in win_programs() {
+        if p.folder.lower() != low { continue }
+        if found.is_some() { return .None }
+        found = .Some(p.clone())
+    }
+    found
+}
+
+/// Prepara la pregunta. No se borra nada: se abre el desinstalador del propio programa.
+fn win_inspect(path: str, home: str) -> (Item, Option<str>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Mac, Win } {
+    let .Some(p) = program_at(path) else { return (Item { title: leaf(path) }, .Some("«${leaf(path)}» no tiene desinstalador registrado")) }
+    let item = Item { title: p.name.clone(), action: .App(p.id.clone()), selected: true }
+    if p.id.ends_with("/$APP_ID") { return (move item, .Some("$NAME no puede desinstalarse a sí mismo. Hazlo desde Configuración")) }
+    if win_canonical(path) != path || under(home, path) { return (move item, .Some("Es un enlace a otro lugar")) }
+    if win_busy([path.clone()], home) is .Some(why) { return (move item, .Some(why.clone())) }
+    item.bytes = detail(path).bytes
+    item.sizes.push(item.bytes)
+    item.paths.push(path.clone())
+    (move item, .None)
+}
+
+/// La app con ventana a la que pertenece un proceso: ella misma o un ayudante guardado en su carpeta.
+fn win_app_of(path: str, running: [Running]) -> Option<str> {
+    let low = path.lower()
+    for r in running { if r.bundle.lower() == low { return .Some(r.bundle.clone()) } }
+    for r in running {
+        let folder = (std.path.parent(r.bundle) ?? "").lower()
+        // En las carpetas de Windows y en las que comparten muchos, estar al lado no significa nada.
+        if of_windows(r.bundle) || folder.split("/").len() < 3 || folder.ends_with("/bin") { continue }
+        if under(low, folder) { return .Some(r.bundle.clone()) }
+    }
+    .None
+}
+
+fn of_windows(path: str) -> bool { has_drive(path) && path.lower()[2..path.len()].starts_with("/windows/") }
+
+// ---- Lo que se encuentra
+
+/// La ruta tal como está en el disco, sin importar las mayúsculas con que la escribe la regla.
+fn find_folded(node: Node, rel: str) -> Option<str> {
+    let parts = rel.lower().split("/")
+    let found: Vec<str> = []
+    if folded(node, parts, 0, mut found) { .Some(std.text.join(found, "/")) } else { .None }
+}
+
+fn folded(node: Node, parts: [str], at: u64, mut found: Vec<str>) -> bool {
+    if at == parts.len { return true }
+    for c in node.children {
+        if c.name.lower() != parts[at] { continue }
+        found.push(c.name.clone())
+        if folded(c, parts, at + 1, mut found) { return true }
+        found.truncate(at)
+    }
+    false
+}
+
+fn cache_group(s: Search, root: Node, title: str, note: str, list: [ToolCache]) -> Group {
+    let g = Group { title: title.clone(), note: note.clone() }
+    for c in list {
+        let .Some(rel) = find_folded(root, c.path) else { continue }
+        let .Some(node) = root.find(rel) else { continue }
+        let path = std.path.join(s.home, rel)
+        let item = Item { title: c.title.clone(), detail: c.restore.clone(), bytes: node.bytes, suggested: c.suggested }
+        if s.in_use.any(path, path) { item.warning = .Some("En uso ahora") }
+        item.paths.push(path)
+        g.items.push(move item)
+    }
+    g
+}
+
+fn open_exe(exe: str, open: [Process]) -> Option<str> {
+    for p in open { if leaf(p.path).lower() == exe { return .Some(p.path.clone()) } }
+    .None
+}
+
+/// Cachés y cookies de cada navegador, con su perfil.
+fn win_browsers(s: Search, root: Node) -> (Group, Group) needs { std.sys.Fs, Mac, Win } {
+    let caches = Group { title: "Cachés de apps", note: "Copias temporales, separadas por app" }
+    let cookies = Group { title: "Cookies", note: "Guardan tus sesiones iniciadas" }
+    let open = win_processes(false)
+    for b in browsers() {
+        let .Some(data) = root.find(b.folder) else { continue }
+        let folder = std.path.join(s.home, b.folder)
+        let cache = Item { title: b.name.clone(), detail: "La app la vuelve a crear" }
+        let cookie = Item { title: b.name.clone(), detail: "Cerrará tu sesión en todas las páginas y casi no libera espacio", suggested: false }
+        for c in data.children {
+            let path = "$folder/${c.name}"
+            if win_cleanable(path, s.home) { cache.bytes = cache.bytes + c.bytes; cache.paths.push(path); continue }
+            for inner in c.children {
+                let path = "$folder/${c.name}/${inner.name}"
+                if win_cleanable(path, s.home) && !browser_cookie("${b.folder}/${c.name}/${inner.name}") { cache.bytes = cache.bytes + inner.bytes; cache.paths.push(path) }
+            }
+        }
+        for profile in list_names(folder) {
+            for at in ["$folder/$profile", "$folder/$profile/Network"] {
+                for file in COOKIE_FILES { if is_file("$at/$file") { cookie.bytes = cookie.bytes + file_size("$at/$file"); cookie.paths.push("$at/$file") } }
+            }
+        }
+        if open_exe(b.exe, open) is .Some(exe) {
+            cache.app = .Some(exe.clone()); cache.warning = .Some("Está abierto: ciérralo para limpiarlo"); cache.locked = true
+            cookie.app = .Some(exe.clone()); cookie.warning = .Some("Está abierto: ciérralo para borrarlas"); cookie.locked = true
+        }
+        if !cache.paths.is_empty() { caches.items.push(move cache) }
+        if !cookie.paths.is_empty() { cookies.items.push(move cookie) }
+    }
+    if root.find(FIREFOX) is .Some(profiles) {
+        let item = Item { title: "Firefox", detail: "La app la vuelve a crear" }
+        for p in profiles.children {
+            let path = "${s.home}/$FIREFOX/${p.name}/cache2"
+            if p.find("cache2") is .Some(c) { if win_cleanable(path, s.home) { item.bytes = item.bytes + c.bytes; item.paths.push(path) } }
+        }
+        if open_exe("firefox.exe", open) is .Some(exe) { item.app = .Some(exe.clone()); item.warning = .Some("Está abierto: ciérralo para limpiarlo"); item.locked = true }
+        if !item.paths.is_empty() { caches.items.push(move item) }
+    }
+    (move caches, move cookies)
+}
+
+fn win_junk(s: Search, root: Node, real: bool) -> Vec<Group> needs { std.sys.Fs, Mac, Win } {
+    let (caches, cookies) = win_browsers(s, root)
+    let shaders = cache_group(s, root, "Gráficos de juegos", "Sombreadores que prepara la tarjeta gráfica", shader_caches())
+    let dumps = Group { title: "Registros", note: "Solo sirven para investigar fallos" }
+    for name in list_names("${s.home}/$DUMPS") {
+        let path = "${s.home}/$DUMPS/$name"
+        if win_cleanable(path, s.home) { dumps.items.push(Item { title: name.clone(), detail: "Volcado de un programa que se cerró solo", bytes: file_size(path), paths: [path.clone()] }) }
+    }
+    let junk: Vec<Group> = [move caches, move shaders, move dumps, move cookies, installers(s)]
+    if real {
+        let g = Group { title: "Papelera", note: "Sigue ocupando espacio hasta vaciarla" }
+        let bytes = Win.bin(s.home.byte(0).to_u32())
+        if bytes > 0 { g.items.push(Item { title: "Papelera de ${s.home[0..2]}", detail: "Vaciarla no se puede deshacer", bytes: bytes.to_u64(), action: .EmptyTrash, suggested: false }) }
+        junk.push(move g)
+    }
+    junk
+}

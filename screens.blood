@@ -43,12 +43,9 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(SIDEBAR - 1.0, 0.0, 1.0, s.h), fill: l.hairline })
         nav(mut v, s, .Home, "house", "Inicio", 0)
         nav(mut v, s, .Explore, "square.split.2x1", "Explorar", 0)
-        // Fases 2 y 3 de Windows: lo que todavía no hace nada no se enseña.
-        if !std.os.windows() {
-            nav(mut v, s, .Dev, "chevron.left.forwardslash.chevron.right", "Desarrollo", selected_bytes(s.findings.dev))
-            nav(mut v, s, .Junk, "trash", "Basura", selected_bytes(s.findings.junk))
-            nav(mut v, s, .Resources, "waveform.path.ecg", "Recursos", 0)
-        }
+        nav(mut v, s, .Dev, "chevron.left.forwardslash.chevron.right", "Desarrollo", selected_bytes(s.findings.dev))
+        nav(mut v, s, .Junk, "trash", "Basura", selected_bytes(s.findings.junk))
+        nav(mut v, s, .Resources, "waveform.path.ecg", "Recursos", 0)
         v.spacer("aire", .Fill, .Fill)
         let d = s.disks[s.current]
         if d.scanning {
@@ -107,7 +104,7 @@ fn welcome(mut v: ui.View<Msg>, s: State) {
     let title = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(28.0, SEMIBOLD) }, color: .Some(l.text), opacity: arrive(age, 0.25) })
     let body = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(13.5, REGULAR) }, color: .Some(l.muted), opacity: arrive(age, 0.35) })
     let late = v.style(ui.Style { opacity: arrive(age, 0.5), group_opacity: age < 1.0 })
-    let (heading, story) = if std.os.windows() { ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Por ahora te enseña qué ocupa tu disco: no borra nada, y nada sale de tu PC.") }
+    let (heading, story) = if std.os.windows() { ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este deja limpio tu PC. Nada se borra sin preguntarte y nada sale de aquí.") }
         else if s.full_access { ("Todo listo", "$NAME ya puede ver todo tu disco. Nada se borra sin preguntarte y nada sale de tu Mac.") }
         else { ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este deja limpio tu Mac.") }
     v.col("bienvenida", ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h }, align: .Center, justify: .Center }) { mut v =>
@@ -231,7 +228,7 @@ fn progress(mut v: ui.View<Msg>, s: State, ready: bool) {
     let title = if ready { "Tu carpeta está lista" } else if steps { "Midiendo tu carpeta" } else { "Midiendo el disco" }
     let title_w = v.measure_text(title, font(15.0, SEMIBOLD)) + 1.0
     let count = "${thousands(s.scan_files)} archivos"
-    let detail = if ready { "${if std.os.windows() { "Ya puedes explorarla" } else { "Ya puedes limpiar" }}. Paso 2 de 2: el resto del disco" } else if steps { "Paso 1 de 2, $count" } else { count }
+    let detail = if ready { "Ya puedes limpiar. Paso 2 de 2: el resto del disco" } else if steps { "Paso 1 de 2, $count" } else { count }
     v.stack("midiendo", fixed(w, 20.0)) { mut v =>
         write(mut v, title, 0.0, 0.0, title_w, 15.0, SEMIBOLD, l.text, LEFT)
         write(mut v, detail, title_w + 12.0, 1.5, w - title_w - 14.0, 13.0, REGULAR, l.muted, LEFT)
@@ -538,7 +535,8 @@ fn item_row(mut v: ui.View<Msg>, s: State, dev: bool, group: u64, index: u64, it
         write(mut v, detail, left, 23.0, room, 12.0, REGULAR, if item.warning.is_some() && !item.locked { l.warning } else { l.muted }, LEFT)
         checkbox(mut v, s, "casilla", "${item.title}, $bytes, $reason", if item.selected { .On } else { .Off }, enabled, toggle.clone())
         if icons {
-            if item.app is .Some(app) { app_icon(mut v, app, if item.locked { 0.6 } else { 1.0 }) }
+            if std.os.windows() { glyph(mut v, s, "display") } // Blood no dibuja el icono de un `.exe`.
+            else if item.app is .Some(app) { app_icon(mut v, app, if item.locked { 0.6 } else { 1.0 }) }
             else { glyph(mut v, s, "folder") }
         }
         spoken(mut v, item.title)
@@ -641,13 +639,13 @@ fn app_row(mut v: ui.View<Msg>, s: State, a: AppUse, top: f64, w: f32) {
         write(mut v, cpu, w - 12.0 - 2.0 * COLUMN, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
         write(mut v, size(a.memory), w - 24.0 - COLUMN, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
         write(mut v, total, w - 12.0, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
-        let kind = match a.kind { .Window => "Abierta", .MenuBar => "En la barra de menús", .Background => "En segundo plano", .System => "Servicio de macOS" }
+        let kind = match a.kind { .Window => "Abierta", .MenuBar => "En la barra de menús", .Background => "En segundo plano", .System => if std.os.windows() { "Parte de Windows" } else { "Servicio de macOS" } }
         let many = if a.processes > 1 { ", ${a.processes} procesos" } else { "" }
         let room = w - 3.0 * COLUMN - 60.0
         write(mut v, a.name, 48.0, 5.5, room, 13.0, MEDIUM, l.text, LEFT)
         write(mut v, "$kind desde hace ${duration(age)}$many", 48.0, 23.0, room, 12.0, REGULAR, over(l.muted, l.text, 0.2), LEFT)
         // Solo las apps tienen icono propio; el genérico de ejecutable no dice nada.
-        if a.path.ends_with(".app") { app_icon(mut v, a.path, 1.0) } else { glyph(mut v, s, if a.kind == AppKind.System { "memorychip" } else { "terminal" }) }
+        if a.path.ends_with(".app") { app_icon(mut v, a.path, 1.0) } else { glyph(mut v, s, if a.kind == AppKind.System { "memorychip" } else if std.os.windows() && is_open(a) { "display" } else { "terminal" }) }
         spoken(mut v, "${a.name}, CPU $cpu, ${size(a.memory)}, $total")
     }
     v.on_input { move e =>
@@ -783,6 +781,7 @@ fn listed(mut v: ui.View<Msg>, s: State, q: Question) {
             let bytes_w = v.measure_text(bytes, font(11.5, MONO)) + 1.0
             write(mut v, bytes, 388.0, y, bytes_w, 11.5, MONO, l.muted, RIGHT)
             let label = tail(mut v, row.label, font(11.5, MONO), 366.0 - bytes_w)
+            if row.label.contains(":/") { label = native(label) }
             write(mut v, label, 12.0, y, 366.0 - bytes_w, 11.5, MONO, if keep && i > 0 { l.muted } else { l.text }, LEFT)
         }
     }

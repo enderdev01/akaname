@@ -1,4 +1,4 @@
-// Lo que Akaname le pregunta a Windows. Solo lee: aquí no hay ninguna llamada que borre, mueva o escriba.
+// Lo que Akaname le pregunta a Windows. Solo lee: lo que borra, mueve o cierra algo está en `win_do.c`.
 // Los textos entran y salen en UTF-8, con «/» entre carpetas y sin barra final («C:» es la raíz).
 
 #include <stddef.h>
@@ -6,13 +6,14 @@
 
 #ifdef _WIN32
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
+#include "win.h"
 #include <winioctl.h>
+#include <shellapi.h>
 #include <shlobj.h>
-#include <stdbool.h>
+#include <dwmapi.h>
+#include <psapi.h>
+#include <shlwapi.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,8 +24,7 @@
 #define FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x00400000
 #endif
 
-// Ruta como la espera Windows. `verbatim` le pone «\\?\», que admite rutas de más de 260 letras. Se libera con free.
-static wchar_t *wide(const uint8_t *path, size_t len, bool verbatim, size_t extra) {
+wchar_t *akaname_wide(const uint8_t *path, size_t len, bool verbatim, size_t extra) {
     if (len == 0 || len > 32000) return NULL;
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path, (int)len, NULL, 0);
     if (n <= 0) return NULL;
@@ -59,7 +59,7 @@ int64_t akaname_win_open(const uint8_t *path, size_t len) {
     OpenFolder *f = malloc(sizeof(OpenFolder));
     if (!f) return 0;
     // 260: el nombre más largo de un hijo, para `on_disk`.
-    f->path = wide(path, len, true, 260);
+    f->path = akaname_wide(path, len, true, 260);
     f->handle = f->path ? CreateFileW(f->path, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                                       OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL)
                         : INVALID_HANDLE_VALUE;
@@ -145,7 +145,7 @@ int32_t akaname_win_read(int64_t folder, uint8_t *out, size_t cap) {
 // `out`: total, libre y cuántos archivos y carpetas hay (0 si no se sabe). Falso si no hay disco.
 int32_t akaname_win_capacity(const uint8_t *path, size_t len, uint64_t *out, size_t count) {
     if (count < 3) return 0;
-    wchar_t *w = wide(path, len, false, 0);
+    wchar_t *w = akaname_wide(path, len, false, 0);
     if (!w) return 0;
     ULARGE_INTEGER mine, total, unused;
     BOOL ok = GetDiskFreeSpaceExW(w, &mine, &total, &unused);
@@ -203,7 +203,7 @@ int32_t akaname_win_still(void) {
 
 // Abre el Explorador con esa ruta elegida.
 int32_t akaname_win_reveal(const uint8_t *path, size_t len) {
-    wchar_t *w = wide(path, len, false, 0);
+    wchar_t *w = akaname_wide(path, len, false, 0);
     if (!w) return 0;
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     PIDLIST_ABSOLUTE item = NULL;
@@ -212,6 +212,335 @@ int32_t akaname_win_reveal(const uint8_t *path, size_t len) {
     if (SUCCEEDED(com)) CoUninitialize();
     free(w);
     return SUCCEEDED(got);
+}
+
+// UTF-8 con «/» y sin barra final. Devuelve los bytes, o 0 si no cabe.
+static size_t put_path(const wchar_t *w, size_t n, uint8_t *out, size_t cap) {
+    if (n == 0) return 0;
+    int got = WideCharToMultiByte(CP_UTF8, 0, w, (int)n, (char *)out, (int)(cap > 1000000 ? 1000000 : cap), NULL, NULL);
+    if (got <= 0) return 0;
+    for (int i = 0; i < got; i++) if (out[i] == '\\') out[i] = '/';
+    while (got > 1 && out[got - 1] == '/') got--;
+    return (size_t)got;
+}
+
+// La ruta verdadera, con las mayúsculas del disco y sin enlaces. Devuelve su largo, o 0 si no existe o está en otro equipo.
+int32_t akaname_win_canonical(const uint8_t *path, size_t len, uint8_t *out, size_t cap) {
+    wchar_t *w = akaname_wide(path, len, true, 0);
+    if (!w) return 0;
+    // Sin permiso de lectura: basta para preguntar el nombre y no descarga nada de la nube.
+    HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    wchar_t *real = malloc(33000 * sizeof(wchar_t));
+    DWORD n = real ? GetFinalPathNameByHandleW(h, real, 33000, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) : 0;
+    CloseHandle(h);
+    size_t got = 0;
+    if (n > 6 && n < 33000 && wcsncmp(real, L"\\\\?\\", 4) == 0 && real[5] == L':') got = put_path(real + 4, n - 4, out, cap);
+    free(real);
+    return (int32_t)got;
+}
+
+// Bytes en la Papelera de una unidad. -1 si no se sabe.
+int64_t akaname_win_bin(uint32_t letter) {
+    wchar_t root[] = L"C:\\";
+    root[0] = (wchar_t)letter;
+    SHQUERYRBINFO info = {.cbSize = sizeof(info)};
+    return SUCCEEDED(SHQueryRecycleBinW(root, &info)) ? info.i64Size : -1;
+}
+
+// ---- Procesos
+
+bool akaname_is_app_window(HWND window) {
+    if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER) || GetWindowTextLengthW(window) == 0) return false;
+    if (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return false;
+    // Las apps de la Tienda suspendidas conservan una ventana que no se ve.
+    DWORD cloaked = 0;
+    return FAILED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || cloaked == 0;
+}
+
+typedef struct Windows { DWORD pids[1024]; size_t count; } Windows;
+
+static BOOL CALLBACK note_window(HWND window, LPARAM data) {
+    Windows *all = (Windows *)data;
+    DWORD pid = 0;
+    if (all->count < 1024 && akaname_is_app_window(window) && GetWindowThreadProcessId(window, &pid)) all->pids[all->count++] = pid;
+    return TRUE;
+}
+
+typedef LONG(NTAPI *QueryProcess)(HANDLE, ULONG, void *, ULONG, ULONG *);
+typedef LONG(NTAPI *QuerySystem)(ULONG, void *, ULONG, ULONG *);
+typedef struct Text { USHORT bytes, cap; wchar_t *text; } Text;
+
+static FARPROC from_ntdll(const char *name) { return GetProcAddress(GetModuleHandleW(L"ntdll.dll"), name); }
+
+// Carpeta de trabajo. Windows no la ofrece: se lee del bloque que cada proceso guarda sobre sí mismo.
+// Las posiciones son las de 64 bits. Si algo no cuadra, no se sabe y ya.
+static size_t folder_of(HANDLE p, QueryProcess query, wchar_t *out, size_t cap) {
+    struct { LONG status; uint8_t *peb; ULONG_PTR rest[4]; } basic;
+    uint8_t *params = NULL;
+    Text t;
+    SIZE_T got;
+    if (query(p, 0, &basic, sizeof(basic), NULL) != 0 || !basic.peb) return 0;
+    if (!ReadProcessMemory(p, basic.peb + 0x20, &params, sizeof(params), &got) || !params) return 0;
+    if (!ReadProcessMemory(p, params + 0x38, &t, sizeof(t), &got) || !t.text || t.bytes == 0 || t.bytes / 2 > cap) return 0;
+    return ReadProcessMemory(p, t.text, out, t.bytes, &got) ? t.bytes / 2 : 0;
+}
+
+static uint64_t ticks(FILETIME t) { return ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime; }
+
+// Los procesos de tu sesión. Con `details`, también su carpeta de trabajo y su orden, que cuestan más.
+// Cada registro: u32 largo, i32 pid, u64 CPU en ns, u64 memoria, u64 arranque, u64 escrito, u32 marcas (1 con ventana),
+// u32 largo de la ruta, de la carpeta y de la orden, y los tres textos. Devuelve los bytes, o -1 si no caben.
+int32_t akaname_win_processes(int32_t details, uint8_t *out, size_t cap) {
+    static const size_t HEAD = 56;
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    DWORD pids[8192], bytes = 0;
+    if (!K32EnumProcesses(pids, sizeof(pids), &bytes)) return 0;
+    Windows *windows = calloc(1, sizeof(Windows));
+    wchar_t *text = malloc(33000 * sizeof(wchar_t));
+    uint8_t *raw = malloc(70000);
+    QueryProcess query = (QueryProcess)(void *)from_ntdll("NtQueryInformationProcess");
+    int32_t result = -1;
+    size_t at = 0;
+    if (!windows || !text || !raw || !query) goto done;
+    EnumWindows(note_window, (LPARAM)windows);
+    for (DWORD i = 0; i < bytes / sizeof(DWORD); i++) {
+        DWORD theirs = 0;
+        if (pids[i] == 0 || !ProcessIdToSessionId(pids[i], &theirs) || theirs != session) continue;
+        HANDLE p = details ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pids[i]) : NULL;
+        bool deep = p != NULL;
+        if (!p) p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pids[i]);
+        if (!p) continue;
+        FILETIME made, ended, kernel, user;
+        DWORD n = 33000;
+        if (!GetProcessTimes(p, &made, &ended, &kernel, &user) || !QueryFullProcessImageNameW(p, 0, text, &n)) { CloseHandle(p); continue; }
+        // Tres letras de UTF-16 caben siempre en nueve bytes: con esto no hay textos cortados.
+        if (at + HEAD + 3 * (size_t)n + (details ? 200000 : 0) > cap) { CloseHandle(p); goto done; }
+        uint8_t *r = out + at;
+        size_t used = HEAD;
+        uint32_t path = (uint32_t)put_path(text, n, r + used, cap - at - used);
+        used += path;
+        uint32_t folder = 0, order = 0;
+        if (deep) {
+            size_t got = folder_of(p, query, text, 33000);
+            folder = (uint32_t)put_path(text, got, r + used, cap - at - used);
+            used += folder;
+        }
+        // ProcessCommandLineInformation
+        if (details && query(p, 60, raw, 70000, NULL) == 0) {
+            const Text *t = (const Text *)(const void *)raw;
+            if (t->text) order = (uint32_t)put_path(t->text, t->bytes / 2, r + used, cap - at - used);
+            used += order;
+        }
+        // Memoria propia, como el Administrador de tareas. Los Windows anteriores solo dan la total.
+        struct { PROCESS_MEMORY_COUNTERS_EX base; SIZE_T own; ULONG64 shared; } memory = {0};
+        uint64_t mine = 0;
+        if (K32GetProcessMemoryInfo(p, (PROCESS_MEMORY_COUNTERS *)&memory, sizeof(memory))) mine = memory.own;
+        else if (K32GetProcessMemoryInfo(p, (PROCESS_MEMORY_COUNTERS *)&memory, sizeof(memory.base))) mine = memory.base.WorkingSetSize;
+        IO_COUNTERS io = {0};
+        GetProcessIoCounters(p, &io);
+        CloseHandle(p);
+        uint32_t flags = 0;
+        for (size_t k = 0; k < windows->count; k++) if (windows->pids[k] == pids[i]) flags = 1;
+        uint64_t born = ticks(made) / 10000000;
+        put32(r, (uint32_t)used);
+        put32(r + 4, pids[i]);
+        put64(r + 8, (ticks(kernel) + ticks(user)) * 100);
+        put64(r + 16, mine);
+        put64(r + 24, born > 11644473600ULL ? born - 11644473600ULL : 0);
+        put64(r + 32, io.WriteTransferCount);
+        put32(r + 40, flags);
+        put32(r + 44, path);
+        put32(r + 48, folder);
+        put32(r + 52, order);
+        at += used;
+    }
+    result = (int32_t)at;
+done:
+    free(windows);
+    free(text);
+    free(raw);
+    return result;
+}
+
+// `out`: memoria física y cuánta pasó al disco.
+int32_t akaname_win_memory(uint64_t *out, size_t count) {
+    if (count < 2) return 0;
+    MEMORYSTATUSEX m = {.dwLength = sizeof(m)};
+    out[0] = GlobalMemoryStatusEx(&m) ? m.ullTotalPhys : 0;
+    out[1] = 0;
+    // SystemPageFileInformation: un registro por archivo de paginación.
+    struct { ULONG next, total, used, peak; Text name; } file[16];
+    QuerySystem query = (QuerySystem)(void *)from_ntdll("NtQuerySystemInformation");
+    ULONG got = 0;
+    if (query && query(18, file, sizeof(file), &got) == 0 && got > 0) {
+        SYSTEM_INFO info;
+        GetSystemInfo(&info);
+        const uint8_t *p = (const uint8_t *)file;
+        for (;;) {
+            ULONG next, used;
+            memcpy(&next, p, 4);
+            memcpy(&used, p + 8, 4);
+            out[1] += (uint64_t)used * info.dwPageSize;
+            if (next == 0) break;
+            p += next;
+        }
+    }
+    return 1;
+}
+
+// El nombre con el que se presenta un `.exe`. 0 si no lo dice.
+int32_t akaname_win_app_name(const uint8_t *path, size_t len, uint8_t *out, size_t cap) {
+    wchar_t *w = akaname_wide(path, len, false, 0);
+    if (!w) return 0;
+    int32_t got = 0;
+    DWORD size = GetFileVersionInfoSizeW(w, NULL);
+    void *data = size ? malloc(size) : NULL;
+    if (data && GetFileVersionInfoW(w, 0, size, data)) {
+        struct { WORD language, page; } *langs = NULL;
+        UINT n = 0;
+        if (VerQueryValueW(data, L"\\VarFileInfo\\Translation", (void **)&langs, &n) && n >= sizeof(*langs)) {
+            wchar_t key[64];
+            wchar_t *name = NULL;
+            swprintf(key, 64, L"\\StringFileInfo\\%04x%04x\\FileDescription", langs[0].language, langs[0].page);
+            if (VerQueryValueW(data, key, (void **)&name, &n) && n > 1) got = WideCharToMultiByte(CP_UTF8, 0, name, (int)wcsnlen(name, n), (char *)out, (int)cap, NULL, NULL);
+        }
+    }
+    free(data);
+    free(w);
+    return got;
+}
+
+// ---- Programas instalados
+
+static const wchar_t UNINSTALL[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+
+static HKEY open_list(char from) {
+    HKEY key = NULL;
+    REGSAM view = from == 'w' ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
+    return RegOpenKeyExW(from == 'u' ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, UNINSTALL, 0, KEY_READ | view, &key) == ERROR_SUCCESS ? key : NULL;
+}
+
+HKEY akaname_open_program(const uint8_t *id, size_t len) {
+    if (len < 3 || len > 1000 || id[1] != '/' || (id[0] != 'u' && id[0] != 'm' && id[0] != 'w')) return NULL;
+    wchar_t name[1024];
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)id + 2, (int)len - 2, name, 1023);
+    if (n <= 0) return NULL;
+    name[n] = 0;
+    // Una barra entraría en otra clave.
+    if (wcslen(name) != (size_t)n || wcschr(name, L'\\')) return NULL;
+    HKEY list = open_list((char)id[0]), key = NULL;
+    if (!list) return NULL;
+    if (RegOpenKeyExW(list, name, 0, KEY_READ, &key) != ERROR_SUCCESS) key = NULL;
+    RegCloseKey(list);
+    return key;
+}
+
+bool akaname_reg_text(HKEY key, const wchar_t *name, wchar_t *out, DWORD cap) {
+    DWORD size = cap * sizeof(wchar_t);
+    return RegGetValueW(key, NULL, name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, out, &size) == ERROR_SUCCESS && out[0] != 0;
+}
+
+static bool is_exe(const wchar_t *path) {
+    if (!path[0] || path[1] != L':' || path[2] != L'\\') return false;
+    DWORD a = GetFileAttributesW(path);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool akaname_split_command(const wchar_t *command, wchar_t *file, size_t cap, const wchar_t **args) {
+    while (*command == L' ') command++;
+    if (*command == L'"') {
+        const wchar_t *end = wcschr(++command, L'"');
+        if (!end || (size_t)(end - command) >= cap) return false;
+        wmemcpy(file, command, (size_t)(end - command));
+        file[end - command] = 0;
+        *args = end + 1;
+        while (**args == L' ') (*args)++;
+        return is_exe(file);
+    }
+    if (_wcsnicmp(command, L"msiexec", 7) == 0) {
+        const wchar_t *rest = command + 7;
+        if (_wcsnicmp(rest, L".exe", 4) == 0) rest += 4;
+        if (*rest != L' ') return false;
+        UINT n = GetSystemDirectoryW(file, (UINT)cap);
+        if (n == 0 || n + 13 >= cap) return false;
+        wcscpy_s(file + n, cap - n, L"\\msiexec.exe");
+        while (*rest == L' ') rest++;
+        *args = rest;
+        return is_exe(file);
+    }
+    // Sin comillas, «C:\Program Files\X\quitar.exe /S» es ambigua: vale el primer corte que sea un archivo de verdad.
+    for (const wchar_t *p = command; *p; p++) {
+        if (_wcsnicmp(p, L".exe", 4) != 0 || (p[4] != 0 && p[4] != L' ')) continue;
+        size_t n = (size_t)(p + 4 - command);
+        if (n >= cap) return false;
+        wmemcpy(file, command, n);
+        file[n] = 0;
+        if (!is_exe(file)) continue;
+        *args = p + 4;
+        while (**args == L' ') (*args)++;
+        return true;
+    }
+    return false;
+}
+
+// Carpeta de un programa: la que declara o, si no la dice, la de su icono o la de su desinstalador.
+static bool program_folder(HKEY key, wchar_t *out, DWORD cap) {
+    if (akaname_reg_text(key, L"InstallLocation", out, cap)) {
+        size_t n = wcslen(out);
+        if (n >= 2 && out[0] == L'"' && out[n - 1] == L'"') { wmemmove(out, out + 1, n - 2); out[n - 2] = 0; }
+        return out[0] != 0;
+    }
+    wchar_t text[2048];
+    const wchar_t *args;
+    if (akaname_reg_text(key, L"DisplayIcon", text, 2048)) {
+        wchar_t *comma = wcsrchr(text, L',');
+        if (comma) *comma = 0;
+        if (!akaname_split_command(text, out, cap, &args)) out[0] = 0;
+    }
+    if (!out[0] && !(akaname_reg_text(key, L"UninstallString", text, 2048) && akaname_split_command(text, out, cap, &args))) return false;
+    wchar_t *slash = wcsrchr(out, L'\\');
+    if (!slash) return false;
+    *slash = 0;
+    // Copias del instalador guardadas aparte: no son la carpeta del programa.
+    wchar_t windows[MAX_PATH];
+    UINT n = GetWindowsDirectoryW(windows, MAX_PATH);
+    return _wcsnicmp(out, windows, n) != 0 && !StrStrIW(out, L"\\Package Cache\\") && !StrStrIW(out, L"\\InstallShield Installation Information");
+}
+
+// Una línea por programa: identificador, nombre y carpeta, separados por tabuladores. Devuelve los bytes, o -1 si no caben.
+int32_t akaname_win_programs(uint8_t *out, size_t cap) {
+    size_t at = 0;
+    for (const char *from = "umw"; *from; from++) {
+        HKEY list = open_list(*from);
+        if (!list) continue;
+        for (DWORD i = 0;; i++) {
+            wchar_t name[256], title[512], folder[2048] = L"";
+            DWORD n = 256;
+            if (RegEnumKeyExW(list, i, name, &n, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            HKEY key;
+            if (RegOpenKeyExW(list, name, 0, KEY_READ, &key) != ERROR_SUCCESS) continue;
+            DWORD hidden = 0, size = sizeof(hidden);
+            RegGetValueW(key, NULL, L"SystemComponent", RRF_RT_REG_DWORD, NULL, &hidden, &size);
+            wchar_t part_of[8];
+            bool ok = hidden != 1 && !akaname_reg_text(key, L"ParentKeyName", part_of, 8) && akaname_reg_text(key, L"DisplayName", title, 512) && program_folder(key, folder, 2048);
+            RegCloseKey(key);
+            if (!ok || wcspbrk(name, L"\t\n") || wcspbrk(title, L"\t\n") || wcspbrk(folder, L"\t\n")) continue;
+            if (at + 3 * (wcslen(name) + wcslen(title) + wcslen(folder)) + 8 > cap) { RegCloseKey(list); return -1; }
+            out[at++] = (uint8_t)*from;
+            out[at++] = '/';
+            at += (size_t)WideCharToMultiByte(CP_UTF8, 0, name, -1, (char *)out + at, (int)(cap - at), NULL, NULL);
+            out[at - 1] = '\t';
+            at += (size_t)WideCharToMultiByte(CP_UTF8, 0, title, -1, (char *)out + at, (int)(cap - at), NULL, NULL);
+            out[at - 1] = '\t';
+            at += put_path(folder, wcslen(folder), out + at, cap - at);
+            out[at++] = '\n';
+        }
+        RegCloseKey(list);
+    }
+    return (int32_t)at;
 }
 
 // Al revés: en Windows nadie llama a estas de macOS. Existen porque las pruebas se compilan sin descartar esas ramas.
@@ -242,5 +571,11 @@ int32_t akaname_win_drive(uint32_t letter, uint8_t *out, size_t cap) { (void)let
 int32_t akaname_win_dark(void) { return 0; }
 int32_t akaname_win_still(void) { return 0; }
 int32_t akaname_win_reveal(const uint8_t *path, size_t len) { (void)path; (void)len; return 0; }
+int32_t akaname_win_canonical(const uint8_t *path, size_t len, uint8_t *out, size_t cap) { (void)path; (void)len; (void)out; (void)cap; return 0; }
+int64_t akaname_win_bin(uint32_t letter) { (void)letter; return -1; }
+int32_t akaname_win_processes(int32_t details, uint8_t *out, size_t cap) { (void)details; (void)out; (void)cap; return 0; }
+int32_t akaname_win_memory(uint64_t *out, size_t count) { (void)out; (void)count; return 0; }
+int32_t akaname_win_app_name(const uint8_t *path, size_t len, uint8_t *out, size_t cap) { (void)path; (void)len; (void)out; (void)cap; return 0; }
+int32_t akaname_win_programs(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
 
 #endif

@@ -25,7 +25,6 @@ fn chosen(found: Findings) -> str {
 }
 
 test "sugiere proyectos sin tocar según el plazo" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
@@ -43,7 +42,6 @@ test "sugiere proyectos sin tocar según el plazo" {
 }
 
 test "tocar cualquier parte del repositorio lo mantiene vivo" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
@@ -92,13 +90,12 @@ test "lee las salidas de Docker y simctl" {
 }
 
 test "limpiar borra lo elegido, respeta el resto y se detiene si empezaron a trabajar ahí" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
         let home = slashes(std.sys.Fs.resolve(dir.path())?)
         for path in ["DEV/web/package.json", "DEV/web/src/main.ts", "DEV/web/node_modules/a/x", "Documents/tesis.txt"] { put(home, path)? }
-        std.sys.Fs.symlink("$home/Documents", "$home/DEV/web/node_modules/enlace")?
+        link_folder("$home/Documents", "$home/DEV/web/node_modules/enlace")?
         let item = Item { title: "web", idle_days: .Some(90u32), paths: ["$home/DEV/web/node_modules"] }
         std.r#test.assert_eq("sin confirmar", clean(item, home, []) ?? "", "Falta confirmarlo")
         seal(mut item)
@@ -152,7 +149,6 @@ test "el disco de arranque aparece primero" {
 }
 
 test "si algo cambia de sitio tras confirmar, no se borra" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }

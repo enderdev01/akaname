@@ -316,8 +316,8 @@ pub fn State.status_h(s: State) -> f32 {
     0.0
 }
 
-/// Tarjetas del inicio: los discos y, donde ya se puede limpiar, Desarrollo y Basura.
-pub fn State.cards(s: State) -> u64 { s.disks.len() + if std.os.windows() { 0 } else { 2 } }
+/// Tarjetas del inicio: los discos, Desarrollo y Basura.
+pub fn State.cards(s: State) -> u64 { s.disks.len() + 2 }
 
 pub fn State.columns(s: State) -> u64 {
     let cards = s.cards()

@@ -1,6 +1,6 @@
 namespace limpia_blood
 
-// Windows, por medio de `win.c`. Fase 1: solo mirar.
+// Windows, por medio de `win.c`, que solo mira, y `win_do.c`, que cambia cosas y solo se usa desde `clean.blood` y `quit_app`.
 //
 // Dentro de la app las rutas van con «/» y sin barra final: «C:» es la raíz de la unidad y «C:/Users» está dentro.
 // Así sirven las mismas funciones que en macOS. Solo se cambian al hablar con Windows o al enseñarlas.
@@ -14,10 +14,18 @@ pub shareable extern service Win {
     fn dark() -> i32 = "akaname_win_dark";
     fn still() -> i32 = "akaname_win_still";
     fn reveal(path: [u8]) -> i32 = "akaname_win_reveal";
+    fn canonical(path: [u8], mut out: [u8]) -> i32 = "akaname_win_canonical";
+    fn bin(letter: u32) -> i64 = "akaname_win_bin";
+    fn processes(details: i32, mut out: [u8]) -> i32 = "akaname_win_processes";
+    fn memory(mut out: [u64]) -> i32 = "akaname_win_memory";
+    fn app_name(path: [u8], mut out: [u8]) -> i32 = "akaname_win_app_name";
+    fn programs(mut out: [u8]) -> i32 = "akaname_win_programs";
+    fn remove(path: [u8]) -> i32 = "akaname_win_remove";
+    fn trash(path: [u8]) -> i32 = "akaname_win_trash";
+    fn empty(letter: u32) -> i32 = "akaname_win_empty";
+    fn uninstall(id: [u8]) -> i32 = "akaname_win_uninstall";
+    fn quit(pid: i32) -> i32 = "akaname_win_quit";
 }
-
-/// Lo que responde todo lo que borra mientras Windows no tenga reglas propias con pruebas.
-pub const NOT_YET: str = "Todavía no disponible"
 
 /// Una ruta de Windows como se usa aquí dentro. En macOS queda igual.
 pub fn slashes(path: str) -> str {
@@ -98,4 +106,91 @@ fn win_disks() -> Vec<Disk> needs { Win } {
         found.push(Disk { name, mount, total: c.total, free: c.free, items: c.items })
     }
     found
+}
+
+/// La ruta verdadera, con las mayúsculas del disco. Vacía si no existe.
+fn win_canonical(path: str) -> str needs { Win } {
+    let out: Vec<u8> = Vec.filled(100000, 0u8)
+    let got = Win.canonical(path, mut out)
+    if got <= 0 { "" } else { std.text.from_utf8_slice(out[0..got.to_u64()]) ?? "" }
+}
+
+/// Un proceso de tu sesión. `folder` y `order` solo vienen si se piden.
+struct WinProcess { process: Process, window: bool, folder: str, order: str }
+
+fn win_read(details: bool) -> Vec<WinProcess> needs { Win } {
+    let found: Vec<WinProcess> = []
+    let buf: Vec<u8> = Vec.filled(2000000, 0u8)
+    let got = Win.processes(if details { 1 } else { 0 }, mut buf)
+    if got < 0 {
+        buf = Vec.filled(32000000, 0u8)
+        got = Win.processes(if details { 1 } else { 0 }, mut buf)
+    }
+    let at: u64 = 0
+    while got > 0 && at < got.to_u64() {
+        let len = std.bytes.load_u32_le(buf, at).to_u64()
+        let path = at + 56
+        let folder = path + std.bytes.load_u32_le(buf, at + 44).to_u64()
+        let order = folder + std.bytes.load_u32_le(buf, at + 48).to_u64()
+        let process = Process {
+            pid: std.bytes.load_i32_le(buf, at + 4),
+            path: std.text.from_utf8_slice(buf[path..folder]) ?? "",
+            cpu_ns: std.bytes.load_u64_le(buf, at + 8),
+            memory: std.bytes.load_u64_le(buf, at + 16),
+            started: std.bytes.load_u64_le(buf, at + 24),
+            written: std.bytes.load_u64_le(buf, at + 32),
+        }
+        if !process.path.is_empty() {
+            found.push(WinProcess { process, window: std.bytes.load_u32_le(buf, at + 40) != 0u32, folder: std.text.from_utf8_slice(buf[folder..order]) ?? "", order: std.text.from_utf8_slice(buf[order..at + len]) ?? "" })
+        }
+        at = at + len
+    }
+    found
+}
+
+fn win_processes(details: bool) -> Vec<Process> needs { Win } {
+    let list: Vec<Process> = []
+    for p in move win_read(details) { list.push(p.process) }
+    list
+}
+
+/// Apps con ventana y el nombre con el que se presentan.
+fn win_running() -> Vec<Running> needs { Win } {
+    let out: Vec<Running> = []
+    let name: Vec<u8> = Vec.filled(2048, 0u8)
+    for p in win_read(false) {
+        let path = p.process.path.clone()
+        if !p.window { continue }
+        let known = false
+        for r in out { if r.bundle == path { known = true } }
+        if known { continue }
+        let got = Win.app_name(path, mut name)
+        let title = if got > 0 { (std.text.from_utf8_slice(name[0..got.to_u64()]) ?? "").trim().clone() } else { "" }
+        out.push(Running { bundle: path.clone(), name: if title.is_empty() { stem(path) } else { title }, kind: if of_windows(path) { .System } else { .Window }, pid: p.process.pid })
+    }
+    out
+}
+
+/// Programas con desinstalador registrado y la carpeta de cada uno, con las mayúsculas del disco.
+fn win_programs() -> Vec<Program> needs { Win } {
+    let out: Vec<Program> = []
+    let buf: Vec<u8> = Vec.filled(2000000, 0u8)
+    let got = Win.programs(mut buf)
+    if got <= 0 { return out }
+    let text = std.text.from_utf8_slice(buf[0..got.to_u64()]) ?? ""
+    for line in text.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() == 3 { out.push(Program { id: parts[0].clone(), name: parts[1].clone(), folder: parts[2].clone() }) }
+    }
+    out
+}
+
+/// Por qué Windows no borró algo.
+fn win_error(code: i32) -> str {
+    match code {
+        5 => "Windows no dio permiso para borrarlo",
+        32 | 33 => "Un programa tiene abierta una parte: el resto se borró",
+        50 => "Es un enlace o está en la nube, y no se toca",
+        _ => "Windows no pudo borrarlo entero (error $code)",
+    }
 }

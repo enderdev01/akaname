@@ -12,6 +12,12 @@ fn put_sized(home: str, path: str, size: u64) needs { std.sys.Fs } fails { std.s
     std.sys.Fs.write(full, Vec.filled(size, 1u8))?
 }
 
+/// Un enlace a una carpeta. En Windows, una *junction*: no pide ser administrador.
+fn link_folder(target: str, link: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !std.os.windows() { std.sys.Fs.symlink(target, link)?; return }
+    assert junction(link, target)
+}
+
 test "solo se borra lo que prueba ser regenerable" {
     if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, Mac, Win } {
@@ -52,14 +58,13 @@ test "solo se borra lo que prueba ser regenerable" {
 }
 
 test "un enlace simbólico nunca se borra" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, Mac, Win } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = slashes(dir.path())
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         put(home, "Documents/tesis/x")?
         put(home, "DEV/web/package.json")?
-        std.sys.Fs.symlink("$home/Documents/tesis", "$home/DEV/web/node_modules")?
+        link_folder("$home/Documents/tesis", "$home/DEV/web/node_modules")?
         assert !cleanable("$home/DEV/web/node_modules", home)
         assert protected("$home/DEV/web/node_modules", home).is_some()
     }
@@ -85,13 +90,12 @@ test "lo importante está protegido de la Papelera" {
 }
 
 test "borra lo regenerable y respeta el resto" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, Mac, Win } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
-        let home = slashes(dir.path())
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
         for path in ["DEV/web/package.json", "DEV/web/src/main.ts", "DEV/web/node_modules/a/b/c/x", "Documents/tesis.txt", "DEV/suelto/node_modules/a/x"] { put(home, path)? }
-        std.sys.Fs.symlink("$home/Documents", "$home/DEV/web/node_modules/enlace")?
+        link_folder("$home/Documents", "$home/DEV/web/node_modules/enlace")?
 
         assert delete("$home/DEV/web", home).is_some()
         assert delete("$home/DEV/web/src", home).is_some()

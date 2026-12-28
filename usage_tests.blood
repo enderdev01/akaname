@@ -28,7 +28,6 @@ test "junta los ayudantes con su app y mide la CPU entre muestras" {
 }
 
 test "mide los procesos de verdad" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, Mac, Win } {
         let me = std.sys.Process.pid()
         let found = false
@@ -43,7 +42,7 @@ test "mide los procesos de verdad" {
 
 test "AppKit dice qué apps hay abiertas" {
     if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
-    provide { std.sys.Host, AppKit } {
+    provide { std.sys.Host, AppKit, Mac, Win } {
         let finder = false
         for r in running_apps() { if r.bundle == "/System/Library/CoreServices/Finder.app" { finder = true; assert r.kind == AppKind.Window && r.pid > 0 } }
         assert finder

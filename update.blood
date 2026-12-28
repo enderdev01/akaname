@@ -100,7 +100,7 @@ pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Cloc
             let m = Menu { x, y, title: groups[group].items[item].title.clone() }
             let folder = if groups[group].items[item].paths.len() > 1 { (std.path.parent(path) ?? "/").clone() } else { path.clone() }
             m.entries.push(MenuEntry { label: "Ver en el mapa", msg: .Some(.Open { path: folder }) })
-            m.entries.push(MenuEntry { label: "Mostrar en el Finder", msg: .Some(.Reveal { path: path.clone() }) })
+            m.entries.push(MenuEntry { label: reveal_label(), msg: .Some(.Reveal { path: path.clone() }) })
             m.entries.push(MenuEntry { label: "Copiar ruta", msg: .Some(.Copy { path }) })
             s.menu = .Some(m)
             return
@@ -112,7 +112,7 @@ pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Cloc
                 m.title = a.name.clone()
                 if a.pid is .Some(pid) { m.entries.push(MenuEntry { label: "Salir de ${a.name}", msg: .Some(.Quit { pid }) }) }
             }
-            m.entries.push(MenuEntry { label: "Mostrar en el Finder", msg: .Some(.Reveal { path }) })
+            m.entries.push(MenuEntry { label: reveal_label(), msg: .Some(.Reveal { path }) })
             s.menu = .Some(m)
             return
         }
@@ -386,12 +386,12 @@ fn State.cleaned(mut s: State, move outcomes: Vec<Outcome>, freed: u64) needs { 
         else if o.item.action is .App { .. } { trashed = trashed + o.item.bytes; app = o.item.title.clone() }
     }
     let text = if !errors.is_empty() && errors.len() == outcomes.len() { "Quedó sin terminar" }
-        else if !app.is_empty() { "«$app» está desinstalada. ${size(trashed)} en la Papelera" }
+        else if !app.is_empty() { if std.os.windows() { "Se abrió el desinstalador de «$app». Al terminar, vuelve a analizar" } else { "«$app» está desinstalada. ${size(trashed)} en la Papelera" } }
         else if trashed == 0 { "Liberaste ${size(freed)}" }
         else if freed < 50000000 { "${size(trashed)} en la Papelera. Vacíala para liberar ese espacio" }
         else { "Liberaste ${size(freed)}. Otros ${size(trashed)} esperan en la Papelera" }
     s.tell(text, move errors)
-    s.apps_denied = denied
+    s.apps_denied = denied && !std.os.windows()
     s.refresh_capacity()
     if s.screen == Screen.Explore {
         let path = s.explore.path.clone()
@@ -477,12 +477,13 @@ fn State.unfinished(s: State, path: str, is_dir: bool) -> bool {
     if s.node(std.path.parent(path) ?? "/") is .Some(n) { n.partial } else { true }
 }
 
+fn reveal_label() -> str { if std.os.windows() { "Mostrar en el Explorador" } else { "Mostrar en el Finder" } }
+
 fn State.file_menu(s: State, path: str, label: str, bytes: u64, is_dir: bool, x: f32, y: f32) -> Menu needs { std.sys.Fs, Mac, Win } {
     let m = Menu { x, y, title: "$label, ${size(bytes)}" }
     if is_dir { m.entries.push(MenuEntry { label: "Abrir", msg: .Some(.Open { path: path.clone() }) }) }
-    m.entries.push(MenuEntry { label: if std.os.windows() { "Mostrar en el Explorador" } else { "Mostrar en el Finder" }, msg: .Some(.Reveal { path: path.clone() }) })
+    m.entries.push(MenuEntry { label: reveal_label(), msg: .Some(.Reveal { path: path.clone() }) })
     m.entries.push(MenuEntry { label: "Copiar ruta", msg: .Some(.Copy { path: path.clone() }) })
-    if std.os.windows() { return m }
     if s.unfinished(path, is_dir) {
         // Con el peso a medias la confirmación mentiría.
         m.note = "Aún la estoy midiendo"
@@ -507,7 +508,7 @@ fn State.file_menu(s: State, path: str, label: str, bytes: u64, is_dir: bool, x:
         if !items.is_empty() { m.entries.push(MenuEntry { label: "Limpiar lo regenerable de adentro (${size(total)})", msg: .Some(.Ask { items }) }) }
     }
     if removable_app(path, s.home) {
-        m.entries.push(MenuEntry { label: "Desinstalar ${stem(path)}", msg: .Some(.Uninstall { path: path.clone() }) })
+        m.entries.push(MenuEntry { label: "Desinstalar ${if std.os.windows() { leaf(path) } else { stem(path) }}", msg: .Some(.Uninstall { path: path.clone() }) })
         return m
     }
     if protected(path, s.home) is .Some(reason) {
@@ -546,8 +547,7 @@ fn question(move items: Vec<Item>, home: str) -> Question needs { std.sys.Fs } {
                 let cookie = false
                 for p in i.paths {
                     if one_of(leaf(p), COOKIE_FILES) { cookie = true }
-                    let rel = relative_to(p, home) ?? ""
-                    if !rel.is_empty() && may_hold_projects(rel[0..rel.find("/") ?? rel.len()]) { projects = true }
+                    if project_base(p, home).is_some() { projects = true }
                 }
                 if cookie { cookies.push(i.title.clone()) } else { deleted = deleted + 1 }
             }
@@ -564,6 +564,10 @@ fn question(move items: Vec<Item>, home: str) -> Question needs { std.sys.Fs } {
         let i = items[0]
         let rows: Vec<Row> = []
         for k in 0..i.paths.len() { rows.push(Row { label: short(i.paths[k], home), bytes: i.sizes[k] }) }
+        if std.os.windows() {
+            lines.push("Se abre su propio desinstalador y él te guía. $NAME no borra nada por su cuenta.")
+            return Question { title: "¿Desinstalar «${i.title}»?", button: "Abrir desinstalador", lines, items: move items, rows }
+        }
         lines.push("Todo va a la Papelera: puedes recuperarlo hasta que la vacíes.")
         for w in move warnings { lines.push(move w) }
         let data: Option<bool> = if i.paths.len() > 1 { .Some(true) } else { .None }
@@ -592,8 +596,8 @@ fn question(move items: Vec<Item>, home: str) -> Question needs { std.sys.Fs } {
     Question { title: "¿Limpiar $bytes?", button: "Limpiar $bytes", lines, items: move items, rows }
 }
 
-/// La ruta como se lee en la terminal: «~/DEV/tienda».
-fn short(path: str, home: str) -> str { if relative_to(path, home) is .Some(rel) { "~/$rel" } else { path.clone() } }
+/// La ruta como se lee en la terminal: «~/DEV/tienda». En Windows va entera.
+fn short(path: str, home: str) -> str { if std.os.windows() { path.clone() } else if relative_to(path, home) is .Some(rel) { "~/$rel" } else { path.clone() } }
 
 /// Lo más pesado primero, y el resto en una sola línea con su cuenta.
 fn rows_of(items: [Item], home: str) -> Vec<Row> {

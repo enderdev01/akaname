@@ -29,8 +29,7 @@ pub fn c_path(path: str) -> Option<std.bytes.Bytes> {
 
 /// La ruta es la verdadera: existe, sin enlaces simbólicos y con las mayúsculas del disco.
 pub fn is_canonical(path: str) -> bool needs { Mac, Win } {
-    // Fase 2: hasta tener su equivalente con pruebas, en Windows ninguna ruta pasa y nada se puede borrar.
-    if std.os.windows() { return false }
+    if std.os.windows() { return !path.is_empty() && win_canonical(path) == path }
     let .Some(raw) = c_path(path) else { return false }
     let out: Vec<u8> = Vec.filled(1025, 0u8)
     if Mac.realpath(raw, mut out).is_none() { return false }
@@ -74,6 +73,15 @@ pub fn all_pids() -> Vec<i32> needs { Mac, Win } {
 /// Carpeta de trabajo de cada proceso abierto.
 pub fn working_folders() -> Vec<str> needs { Mac, Win } {
     let found: Vec<str> = []
+    if std.os.windows() {
+        for p in win_read(true) {
+            if p.folder.len() < 4 { continue }
+            // Cada programa la escribe a su manera: se compara como está en el disco.
+            let real = win_canonical(p.folder)
+            found.push(if real.is_empty() { p.folder.clone() } else { real })
+        }
+        return found
+    }
     let info: Vec<u8> = Vec.filled(2352, 0u8)
     for pid in all_pids() {
         if Mac.proc_pidinfo(pid, 9, 0, mut info, 2352) != 2352 { continue }

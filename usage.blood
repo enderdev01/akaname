@@ -40,7 +40,7 @@ pub struct Sample { processes: Vec<Process>, at_ns: u64 }
 
 /// Los procesos de esta cuenta. Los del sistema piden permisos de administrador.
 pub fn sample() -> Sample needs { Mac, Win, std.sys.Clock } {
-    if std.os.windows() { return Sample { processes: [], at_ns: std.sys.Clock.now() } }
+    if std.os.windows() { return Sample { processes: win_processes(false), at_ns: std.sys.Clock.now() } }
     let base: Vec<u32> = [1u32, 1u32]
     let _ = Mac.mach_timebase_info(mut base)
     let (numer, denom) = (base[0].to_u64(), std.num.max(base[1].to_u64(), 1))
@@ -105,8 +105,8 @@ pub fn group(now: Sample, before: Option<Sample>, running: [Running]) -> Vec<App
     let apps: Vec<AppUse> = []
     for p in now.processes {
         // Chrome se ejecuta desde una copia temporal para poder actualizarse: va con su app por el nombre.
-        let bundle = bundle_of(p.path)
-        if bundle.is_none() {
+        let bundle = if std.os.windows() && has_drive(p.path) { win_app_of(p.path, running) } else { bundle_of(p.path) }
+        if bundle.is_none() && !has_drive(p.path) {
             let name = leaf(p.path)
             for r in running { if r.name == name { bundle = .Some(r.bundle.clone()); break } }
         }
@@ -114,10 +114,10 @@ pub fn group(now: Sample, before: Option<Sample>, running: [Running]) -> Vec<App
         let at = index.get_cloned_str(key) ?? apps.len()
         if at == apps.len() {
             // /usr/local y /opt son de Homebrew y de lo que instalas tú, no de macOS.
-            let system = (under(p.path, "/System") || under(p.path, "/usr") || under(p.path, "/bin") || under(p.path, "/sbin")) && !under(p.path, "/usr/local")
+            let system = (under(p.path, "/System") || under(p.path, "/usr") || under(p.path, "/bin") || under(p.path, "/sbin")) && !under(p.path, "/usr/local") || of_windows(p.path)
             let app = AppUse { name: stem(key), path: key.clone(), kind: if system { .System } else { .Background }, started: p.started }
             if bundle.is_some() {
-                for r in running { if r.bundle == key { app.name = r.name.clone(); app.kind = r.kind; app.pid = .Some(r.pid); break } }
+                for r in running { if r.bundle == key { app.name = r.name.clone(); app.kind = r.kind; if r.kind != AppKind.System { app.pid = .Some(r.pid) }; break } }
             }
             apps.push(move app)
             let _ = index.put(move key, at)
@@ -136,7 +136,11 @@ pub fn group(now: Sample, before: Option<Sample>, running: [Running]) -> Vec<App
 
 /// Memoria física del equipo y la que macOS sacó a disco porque no alcanzaba.
 pub fn memory() -> (u64, u64) needs { Mac, Win } {
-    if std.os.windows() { return (0, 0) }
+    if std.os.windows() {
+        let out: Vec<u64> = [0u64, 0u64]
+        let _ = Win.memory(mut out)
+        return (out[0], out[1])
+    }
     let total: Vec<u8> = Vec.filled(8, 0u8)
     let swap: Vec<u8> = Vec.filled(32, 0u8)
     let size: u64 = 8

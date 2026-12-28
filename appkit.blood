@@ -51,7 +51,7 @@ fn path_of(url: Option<Obj>) -> Option<str> needs { AppKit } {
     if path.is_empty() { .None } else { .Some(path) }
 }
 
-/// Mueve a la Papelera. Falso si macOS no pudo.
+/// Mueve a la Papelera. Falso si macOS no pudo. En Windows lo hace `trash`, que además sabe el motivo.
 pub fn move_to_trash(path: str) -> bool needs { AppKit } {
     if std.os.windows() { return false }
     let .Some(raw) = c_path(path) else { return false }
@@ -64,8 +64,8 @@ pub fn move_to_trash(path: str) -> bool needs { AppKit } {
 }
 
 /// Apps abiertas y cómo se muestran: con ventana, solo en la barra de menús o de fondo.
-pub fn running_apps() -> Vec<Running> needs { AppKit } {
-    if std.os.windows() { return [] }
+pub fn running_apps() -> Vec<Running> needs { AppKit, Win } {
+    if std.os.windows() { return win_running() }
     let pool = AppKit.pool_push()
     defer AppKit.pool_pop(pool)
     let out: Vec<Running> = []
@@ -107,8 +107,8 @@ pub fn app_for(owner: str) -> Option<str> needs { AppKit, std.sys.Fs } {
 }
 
 /// Le pide a la app que salga, como «Salir» de su menú: puede preguntar si guardar.
-pub fn quit_app(pid: i32) -> bool needs { AppKit } {
-    if std.os.windows() { return false }
+pub fn quit_app(pid: i32) -> bool needs { AppKit, Win } {
+    if std.os.windows() { return Win.quit(pid) > 0 }
     let pool = AppKit.pool_push()
     defer AppKit.pool_pop(pool)
     if AppKit.app_with_pid(AppKit.app_class(), pid) is .Some(app) { AppKit.terminate(app) } else { false }

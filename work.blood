@@ -83,8 +83,6 @@ pub fn run_job(move job: Job, p: Progress, stop: std.sync.Atomic<bool>, emit: |m
 
 fn search_home(tree: Node, mount: str, home: str, real: bool, fresh: bool) -> Option<Findings>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac, Win, AppKit } {
-    // Fase 2: qué se puede limpiar en Windows.
-    if std.os.windows() { return if under(home, mount) { .Some(Findings {}) } else { .None } }
     if home == mount || under(home, mount) { .Some(find(tree, mount, home, real, fresh, InUse.now())) } else { .None }
 }
 

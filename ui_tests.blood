@@ -80,7 +80,6 @@ fn take(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs {
 }
 
 test "se maneja con el ratón y con el teclado" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }

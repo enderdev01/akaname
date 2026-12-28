@@ -74,7 +74,6 @@ fn selected(s: State) -> str {
 }
 
 test "se recorre el mapa y se limpia un proyecto con el menú" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
@@ -87,7 +86,7 @@ test "se recorre el mapa y se limpia un proyecto con el menú" {
         std.r#test.assert_eq("abre", s.explore.path, "$home/DEV")
         let (x, y) = spot(s, "$home/DEV/tienda")?
         tap(mut s, .MapMenu { x, y, at_x: 0.0, at_y: 0.0 })
-        choose(mut s, "Limpiar lo regenerable de adentro (35.0 MB)")?
+        choose(mut s, if std.os.windows() { "Limpiar lo regenerable de adentro (33.4 MB)" } else { "Limpiar lo regenerable de adentro (35.0 MB)" })?
         assert exists("$home/DEV/tienda/node_modules")
         tap(mut s, .Accept)
         assert !exists("$home/DEV/tienda/node_modules") && !exists("$home/DEV/tienda/.next")
@@ -98,7 +97,6 @@ test "se recorre el mapa y se limpia un proyecto con el menú" {
 }
 
 test "desarrollo limpia por tipo y respeta el plazo" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
@@ -174,7 +172,6 @@ test "al reabrir pronto vale el análisis guardado, salvo que se haya limpiado" 
 }
 
 test "lo protegido no se puede mandar a la Papelera" {
-    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move dir) ?? () }
@@ -185,7 +182,7 @@ test "lo protegido no se puede mandar a la Papelera" {
         let (x, y) = spot(s, "$home/Downloads")?
         tap(mut s, .MapMenu { x, y, at_x: 0.0, at_y: 0.0 })
         let .Some(menu) = s.menu else { fail std.NotFound {} }
-        std.r#test.assert_eq("motivo", menu.note, "macOS la necesita. Entra y elige qué borrar")
+        std.r#test.assert_eq("motivo", menu.note, "${os_name()} la necesita. Entra y elige qué borrar")
         assert menu.entries[menu.entries.len() - 1].msg.is_none()
     }
 }
@@ -228,7 +225,7 @@ test "mientras mide se puede mirar, pero no limpiar lo que va a medias" {
         let (x, y) = spot(s, "$home/DEV")?
         s.apply(.MapMenu { x, y, at_x: 0.0, at_y: 0.0 })
         let .Some(menu) = s.menu else { fail std.NotFound {} }
-        if !std.os.windows() { std.r#test.assert_eq("motivo", menu.note, "Aún la estoy midiendo") }
+        std.r#test.assert_eq("motivo", menu.note, "Aún la estoy midiendo")
         for e in menu.entries { assert !(e.msg is .Some(.Ask { .. })) }
 
         // La lista enseña todo lo que hay y dice lo que falta.

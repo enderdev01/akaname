@@ -4,7 +4,7 @@ Escrita para quien lleve el port (persona o Claude) en el PC. La versión de mac
 
 ## Reglas que no se negocian
 
-1. **La fase 1 no borra nada.** En Windows, `clean()` responde «Todavía no disponible» hasta que las reglas de borrado tengan pruebas propias.
+1. **Nada se borra sin una regla con prueba propia.** Cada ruta nueva que se pueda limpiar en Windows lleva su caso en `win_tests.blood`, y otro parecido que no se pueda.
 2. **Nunca probar borrados en la carpeta personal real.** Solo en carpetas temporales. La Papelera se prueba con archivos creados por la prueba.
 3. Todo lo que destruye algo pasa por `clean.blood`, tras una pregunta que lista rutas y pesos (`question` en `update.blood`).
 4. `seal` guarda la identidad de cada ruta al preguntar y `clean` la compara antes de borrar. Si no coincide o falta, no borra.
@@ -14,15 +14,35 @@ Escrita para quien lleve el port (persona o Claude) en el PC. La versión de mac
 
 ## Estado
 
-Fase 1 hecha el 28 de diciembre de 2026, con Blood 0.0.25, Clang 23 y Windows 11. Las siguientes no están empezadas.
+Las cuatro fases están escritas, con Blood 0.0.25, Clang 23 y Windows 11 (28 de diciembre de 2026).
 
-- Lo de Windows está en `win.blood` y `win.c`; sus pruebas, en `win_tests.blood`. El resto se separa con `std.os.windows()`.
+- `win.blood` habla con Windows; `win_rules.blood` dice qué se puede quitar; `win_tests.blood` lo prueba. El resto se separa con `std.os.windows()`.
+- `win.c` solo mira. `win_do.c` es lo único que cambia algo: borrar, Papelera, vaciarla, abrir un desinstalador y cerrar una app. Lo que borra solo se llama desde `clean.blood`.
 - Dentro de la app las rutas van con «/» y la raíz es `C:`, sin barra. `slashes` las trae y `native` las enseña.
-- `clean`, `delete`, `trash`, `uninstall` y `remove` responden `NOT_YET`; `cleanable` e `is_canonical` siempre dicen que no. Al empezar la fase 2 hay que quitar esos seguros uno por uno.
-- Desarrollo, Basura y Recursos no se enseñan en Windows. Las pruebas de macOS sobre eso salen al empezar: cuentan como pasadas, pero no comprueban nada aquí.
-- `win.c` también define vacías las funciones del otro sistema: `blood test` compila sin descartar ramas y no enlazaría.
-- Sin probar: OneDrive con archivos sin descargar, discos exFAT o ReFS y pantallas con escala distinta del 100 %.
-- Pendiente de la fase 4: al abrir el `.exe` con doble clic sale también una consola.
+- Los proyectos se buscan en tu carpeta personal y en carpetas de la raíz con nombre conocido, como `C:\DEV` (`PROJECT_ROOTS`).
+- Desinstalar abre el desinstalador que registró el programa. No se borra ni su carpeta ni sus datos.
+- `win.c` también define vacías las funciones de macOS: `blood test` compila sin descartar ramas y no enlazaría.
+
+### Pruebas que no corren solas
+
+`blood test` no sale de sus carpetas temporales. Mandar algo a la Papelera de verdad y abrir un desinstalador registrado dejan rastro fuera (dos archivos de un byte en tu Papelera; un programa de prueba en tu registro, que se quita al acabar), así que solo corren si se piden:
+
+    $env:AKANAME_PRUEBAS_REALES = 1; blood test -k Papelera; blood test -k desinstalador; Remove-Item Env:AKANAME_PRUEBAS_REALES
+
+**Todavía no se han ejecutado.** Vaciar la Papelera no tiene prueba automática: se llevaría lo que haya en la tuya.
+
+### Compilar y entregar
+
+- `.\windows\compilar.ps1` revisa, prueba y deja `windows\Akaname.exe`, con icono y descripción. Firma si encuentra un certificado de firma de código.
+- `.\windows\icono.ps1` rehace `Akaname.ico` a partir de `Akaname.icns`.
+- `windows\instalar.ps1` lo instala solo para tu cuenta, sin administrador, con acceso en el menú Inicio y entrada en Aplicaciones. `-Quitar` lo desinstala.
+
+### Pendiente
+
+- Firmar: hace falta comprar un certificado. Sin él, Windows avisa de «editor desconocido».
+- Sin probar: OneDrive con archivos sin descargar, discos exFAT o ReFS, y pantallas con escala distinta del 100 %.
+- No se limpia nada de `AppData\Roaming` (Discord, VS Code) ni de `AppData\Local\Microsoft` (Edge): están en la lista de intocables.
+- Con Docker instalado, consultarlo puede enseñar una consola un instante.
 
 ## Primero, comprobar el terreno
 
@@ -42,9 +62,9 @@ Guía oficial: https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-boot
 | `screens` `state` `update` `saved` `work` | Casi todo sirve; cambian rutas, textos («Ajustes», «Library») y carpetas de datos |
 | `window` | Sirve el bucle; cambian `system_look`, `has_full_access`, `guide` y `stay_awake` |
 | `scan` | Sirve el reparto entre hilos y el progreso; cambia cómo se lee una carpeta |
-| `rules` `find` `apps` `clean` | Se escriben de nuevo para Windows, con las mismas funciones |
-| `mac` `appkit` `usage` `guide.m` | Solo macOS; `usage` necesita su equivalente |
-| `icon.swift` `build.sh` `shots.sh` | Solo macOS |
+| `rules` `find` `apps` `clean` | Mismas funciones; en Windows responden `win_rules` y `win` |
+| `mac` `appkit` `usage` `guide.m` | macOS; en Windows, `win.c` y `win_do.c` |
+| `icon.swift` `build.sh` `shots.sh` | Solo macOS; en Windows, la carpeta `windows` |
 
 `mac.blood` (18 funciones) y `appkit.blood` son `extern service`: con sus símbolos no enlaza en Windows. El sistema se consulta con `std.os.target()`. En `package.blood`, `Ffi` separa `macos: Link` y `windows: Link` (`c_sources`, `libs`); el paquete `ui` es buen ejemplo.
 
