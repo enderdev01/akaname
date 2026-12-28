@@ -1,6 +1,6 @@
 # Akaname
 
-Un limpiador de disco gratuito para Mac, pensado para quienes programan. Te enseña en qué se va el espacio y borra solo lo que se puede volver a generar.
+Un limpiador de disco gratuito para Mac y Windows, pensado para quienes programan. Te enseña en qué se va el espacio y borra solo lo que se puede volver a generar.
 
 El *akaname* es un espíritu de los cuentos japoneses que sale de noche a lamer la mugre. Este se ocupa de tu `node_modules`.
 
@@ -22,11 +22,11 @@ El *akaname* es un espíritu de los cuentos japoneses que sale de noche a lamer 
 - **Lo que se vuelve a generar** (dependencias, compilaciones, cachés) se borra para siempre.
 - **Apps, instaladores y lo que elijas en el mapa** van a la Papelera, y puedes recuperarlos hasta que la vacíes.
 - Si algo cambió después de preguntarte, o la app está abierta, no lo toca.
-- No se conecta a internet: nada sale de tu Mac.
+- No se conecta a internet: nada sale de tu equipo.
 
 Es una versión temprana y se ofrece sin garantías. Ten una copia de seguridad de lo importante.
 
-## Instalar
+## Instalar en Mac
 
 Necesitas un Mac con Apple Silicon (M1 o posterior) y macOS 15 o más nuevo.
 
@@ -39,6 +39,19 @@ Al instalar una versión nueva, macOS puede volver a pedirte el permiso. Si Akan
 
 Junto al `.dmg` hay un `.sha256` para comprobar la descarga con `shasum -a 256 -c`.
 
+## Instalar en Windows
+
+Necesitas Windows 11 de 64 bits. No pide ser administrador.
+
+- **Sin instalar:** descarga [`windows/Akaname.exe`](windows/Akaname.exe) y ábrelo.
+- **Instalado para tu cuenta:** deja `Akaname.exe` e `instalar.ps1` juntos y ejecuta `powershell -ExecutionPolicy Bypass -File instalar.ps1`. Sale en el menú Inicio y se quita desde **Configuración › Aplicaciones**.
+
+El `.exe` no está firmado: la primera vez Windows avisa de «editor desconocido».
+
+![Confirmación antes de limpiar, en Windows](docs/windows.png)
+
+En Windows, desinstalar abre el desinstalador del propio programa. No se tocan `AppData\Roaming`, los datos de Microsoft ni lo que esté en OneDrive.
+
 ## Compilarla
 
 Está escrita en [Blood](https://github.com/anomalyco/blood) 0.0.25.
@@ -49,4 +62,4 @@ Está escrita en [Blood](https://github.com/anomalyco/blood) 0.0.25.
 ./release.sh   # arma el .dmg
 ```
 
-La versión de Windows está en desarrollo: [WINDOWS.md](WINDOWS.md).
+En Windows: `.\windows\compilar.ps1`. Los detalles están en [WINDOWS.md](WINDOWS.md).

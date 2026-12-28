@@ -71,13 +71,20 @@ pub fn run(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
 /// Qué carpetas están usando los programas abiertos.
 pub struct InUse { folders: Vec<str>, commands: str }
 
-pub fn InUse.now() -> InUse needs { Mac, std.sys.Process } {
+pub fn InUse.now() -> InUse needs { Mac, Win, std.sys.Process } {
+    if std.os.windows() {
+        let u = InUse { folders: working_folders(), commands: "" }
+        for p in win_read(true) { u.commands.push(p.order.lower()); u.commands.push("\n") }
+        return u
+    }
     InUse { folders: working_folders(), commands: run("/bin/ps", ["-axww", "-o", "command="]) ?? "" }
 }
 
 /// Un proceso trabaja dentro de `project`, o su orden menciona algo dentro de `path`.
 pub fn InUse.any(u: InUse, path: str, project: str) -> bool {
     for f in u.folders { if under(f, project) { return true } }
+    // En Windows las órdenes ya vienen en minúsculas y con «/».
+    if std.os.windows() { return u.commands.contains("${path.lower()}/") }
     u.commands.contains("$path/")
 }
 
@@ -85,23 +92,23 @@ struct Search { home: str, in_use: InUse, open_apps: Vec<str> }
 
 /// `fresh`: el árbol es de ahora y no el guardado. Solo entonces se pregunta a simctl y a Docker, que tardan segundos.
 pub fn find(tree: Node, mount: str, home: str, real: bool, fresh: bool, move in_use: InUse) -> Findings
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac, AppKit } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac, Win, AppKit } {
     let .Some(rel) = relative_to(home, mount) else { return Findings {} }
     let .Some(root) = tree.find(rel) else { return Findings {} }
     let open_apps: Vec<str> = []
-    for r in running_apps() { open_apps.push(r.bundle.clone()) }
+    if !std.os.windows() { for r in running_apps() { open_apps.push(r.bundle.clone()) } }
     let s = Search { home: home.clone(), in_use: move in_use, open_apps }
 
-    let dev = projects(s, root)
+    let dev = projects(s, tree, mount, root)
     dev.sort_by { a, b => group_bytes(b).cmp(group_bytes(a)) }
     dev.push(tool_group(s, root))
     if real && fresh {
         // Fuera de la carpeta de prueba estas órdenes tocarían los simuladores y el Docker de verdad.
-        dev.push(simulators(root))
+        if !std.os.windows() { dev.push(simulators(root)) }
         dev.push(docker())
     }
-    let junk: Vec<Group> = [app_caches(s, root), logs(s, root), cookies(s), installers(s)]
-    if real { junk.push(trash_group(root)) }
+    let junk: Vec<Group> = if std.os.windows() { win_junk(s, root, real) } else { [app_caches(s, root), logs(s, root), cookies(s), installers(s)] }
+    if real && !std.os.windows() { junk.push(trash_group(root)) }
     tidy(mut dev)
     tidy(mut junk)
     Findings { dev, junk }
@@ -123,26 +130,37 @@ pub fn artifacts(node: Node, path: str, mut out: Vec<Artifact>) {
     for c in node.children { if c.is_dir { artifacts(c, std.path.join(path, c.name), mut out) } }
 }
 
-fn projects(s: Search, root: Node) -> Vec<Group> needs { std.sys.Fs, std.sys.Clock } {
+fn projects(s: Search, tree: Node, mount: str, root: Node) -> Vec<Group> needs { std.sys.Fs, std.sys.Clock, Mac, Win } {
     let groups: Vec<Group> = []
     for k in 0..ARTIFACT_KINDS.to_u64() { groups.push(Group { title: artifact_label(k.to_u8()), note: artifact_restore(k.to_u8()) }) }
     for c in root.children {
         if !c.is_dir || !may_hold_projects(c.name) { continue }
         let found: Vec<Artifact> = []
         artifacts(c, std.path.join(s.home, c.name), mut found)
-        for a in found { groups[a.kind.to_u64()].items.push(project(s, root, a)) }
+        for a in found { if !std.os.windows() || cleanable(a.path, s.home) { groups[a.kind.to_u64()].items.push(project(s, s.home, root, a)) } }
+    }
+    // En Windows muchos guardan sus proyectos en la raíz del disco, como en «C:/DEV».
+    if std.os.windows() && mount != s.home {
+        for c in tree.children {
+            let at = "$mount/${c.name}"
+            if !c.is_dir || under(s.home, at) || project_base("$at/x", s.home).is_none() { continue }
+            let found: Vec<Artifact> = []
+            artifacts(c, at, mut found)
+            for a in found { if cleanable(a.path, s.home) { groups[a.kind.to_u64()].items.push(project(s, mount, tree, a)) } }
+        }
     }
     groups
 }
 
-fn project(s: Search, root: Node, a: Artifact) -> Item needs { std.sys.Fs, std.sys.Clock } {
+/// `base` es la carpeta de `root` desde la que se buscan proyectos: la personal o, en Windows, la unidad.
+fn project(s: Search, base: str, root: Node, a: Artifact) -> Item needs { std.sys.Fs, std.sys.Clock } {
     let parent = std.path.parent(a.path) ?? "/"
     // Un repositorio cuenta entero: si tocaste cualquier parte, sigue vivo.
     let repo = parent.clone()
     let locked_versions = false
     let found_repo = false
     let at = parent.clone()
-    while at != s.home && under(at, s.home) {
+    while at != base && under(at, base) {
         if !found_repo && exists("$at/.git") { repo = at.clone(); found_repo = true }
         for lock in ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"] {
             if exists("$at/$lock") { locked_versions = true }
@@ -150,12 +168,12 @@ fn project(s: Search, root: Node, a: Artifact) -> Item needs { std.sys.Fs, std.s
         at = std.path.parent(at) ?? "/"
     }
     let newest: u32 = 4294967295u32
-    if relative_to(repo, s.home) is .Some(rel) { if root.find(rel) is .Some(n) { newest = n.newest } }
+    if relative_to(repo, base) is .Some(rel) { if root.find(rel) is .Some(n) { newest = n.newest } }
     let last = std.num.max(newest, last_commit(repo)).to_u64()
     let now = seconds_now()
     let idle = ((now - std.num.min(last, now)) / 86400).to_u32()
 
-    let rel = relative_to(parent, s.home) ?? parent.clone()
+    let rel = relative_to(parent, base) ?? parent.clone()
     // Sin la primera carpeta: «DEV/tienda» se muestra como «tienda».
     let title = try { let cut = rel.find("/")?; rel[cut + 1..rel.len()].clone() } catch { std.NotFound { .. } => rel.clone() }
     let item = Item { title, detail: untouched(idle), bytes: a.bytes, idle_days: .Some(idle) }
@@ -180,7 +198,7 @@ fn last_commit(root: str) -> u32 needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(folder)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
     if text.starts_with("gitdir: ") {
         let target = text[8..text.len()].trim()
-        folder = if target.starts_with("/") { target.clone() } else { "$root/$target" }
+        folder = if target.starts_with("/") || target.len() > 2 && target.byte(1) == 58u8 { target.clone() } else { "$root/$target" }
     }
     modified("$folder/logs/HEAD")
 }
@@ -194,6 +212,7 @@ fn untouched(days: u32) -> str {
 }
 
 fn tool_group(s: Search, root: Node) -> Group {
+    if std.os.windows() { return cache_group(s, root, "Cachés de herramientas", "npm, Cargo, Gradle, NuGet y similares", win_tool_caches()) }
     let g = Group { title: "Cachés de herramientas", note: "npm, Cargo, Gradle, Xcode y similares" }
     for c in tool_caches() {
         let .Some(node) = root.find(c.path) else { continue }
@@ -259,10 +278,14 @@ fn docker() -> Group needs { std.sys.Process, std.sys.Fs } {
 
 /// Con un contexto remoto, limpiar borraría las imágenes de otro equipo.
 pub fn docker_is_local(program: str) -> bool needs { std.sys.Process } {
-    (run(program, ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]) ?? "").trim().starts_with("unix://")
+    (run(program, ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]) ?? "").trim().starts_with(if std.os.windows() { "npipe:////./pipe/" } else { "unix://" })
 }
 
 pub fn docker_program() -> Option<str> needs { std.sys.Fs } {
+    if std.os.windows() {
+        let p = "C:/Program Files/Docker/Docker/resources/bin/docker.exe"
+        return if exists(p) { .Some(p.clone()) } else { .None }
+    }
     for p in ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"] { if exists(p) { return .Some(p.clone()) } }
     .None
 }
@@ -289,7 +312,7 @@ fn docker_reclaimable(output: str) -> u64 {
 
 struct Cache { owner: str, path: str, bytes: u64 }
 
-fn add_cache(s: Search, owner: str, move path: str, bytes: u64, mut found: Vec<Cache>) needs { std.sys.Fs, Mac } {
+fn add_cache(s: Search, owner: str, move path: str, bytes: u64, mut found: Vec<Cache>) needs { std.sys.Fs, Mac, Win } {
     // La propia guarda el último análisis, para abrir al instante.
     if owner.starts_with(APP_ID) || !cleanable(path, s.home) { return }
     let rel = relative_to(path, s.home) ?? ""
@@ -297,13 +320,13 @@ fn add_cache(s: Search, owner: str, move path: str, bytes: u64, mut found: Vec<C
     found.push(Cache { owner: owner.clone(), path, bytes })
 }
 
-fn support_caches(s: Search, owner: str, node: Node, path: str, depth: u64, mut found: Vec<Cache>) needs { std.sys.Fs, Mac } {
+fn support_caches(s: Search, owner: str, node: Node, path: str, depth: u64, mut found: Vec<Cache>) needs { std.sys.Fs, Mac, Win } {
     if cleanable(path, s.home) { add_cache(s, owner, path.clone(), node.bytes, mut found); return }
     if depth == 0 { return }
     for c in node.children { if c.is_dir { support_caches(s, owner, c, std.path.join(path, c.name), depth - 1, mut found) } }
 }
 
-fn app_caches(s: Search, root: Node) -> Group needs { std.sys.Fs, Mac, AppKit } {
+fn app_caches(s: Search, root: Node) -> Group needs { std.sys.Fs, Mac, Win, AppKit } {
     let found: Vec<Cache> = []
     if root.find("Library/Caches") is .Some(n) {
         for o in n.children { add_cache(s, o.name, "${s.home}/Library/Caches/${o.name}", o.bytes, mut found) }
@@ -379,11 +402,14 @@ fn cookies(s: Search) -> Group needs { std.sys.Fs, AppKit } {
 }
 
 fn installers(s: Search) -> Group needs { std.sys.Fs } {
-    let g = Group { title: "Instaladores descargados", note: "Archivos .dmg y .pkg que quizá ya usaste" }
+    let g = Group { title: "Instaladores descargados", note: if std.os.windows() { "Instaladores y discos .iso que quizá ya usaste" } else { "Archivos .dmg y .pkg que quizá ya usaste" } }
     for folder in [s.home.clone(), "${s.home}/Downloads"] {
         for name in list_names(folder) {
             let low = name.lower()
-            if !(low.ends_with(".dmg") || low.ends_with(".pkg") || low.ends_with(".iso")) { continue }
+            // Un `.exe` puede ser un programa que se usa sin instalar: solo cuenta si se llama instalador.
+            let setup = low.ends_with(".msi") || low.ends_with(".msix") || low.ends_with(".iso") || low.ends_with(".exe") && (low.contains("setup") || low.contains("install"))
+            if std.os.windows() && !setup { continue }
+            if !std.os.windows() && !(low.ends_with(".dmg") || low.ends_with(".pkg") || low.ends_with(".iso")) { continue }
             g.items.push(Item { title: name.clone(), detail: "Va a la Papelera", bytes: file_size("$folder/$name"), action: .Trash, suggested: false, paths: ["$folder/$name"] })
         }
     }

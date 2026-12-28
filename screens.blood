@@ -16,7 +16,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.welcome { welcome(mut v, s) } else { v.row("todo", ui.Box { h: .Fill }) { mut v =>
             sidebar(mut v, s)
             v.col("derecha", ui.Box { h: .Fill }) { mut v =>
-                v.col("pantalla", ui.Box { h: .Fill, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+                v.col("pantalla", ui.Box { h: .Fill, pad: ui.Insets { left: 20.0, top: top_pad(), right: 20.0, bottom: 18.0 } }) { mut v =>
                     if s.screen == Screen.Resources { resources(mut v, s) }
                     else if s.screen == Screen.Home { home(mut v, s) }
                     else if s.screen == Screen.Explore { explore(mut v, s) }
@@ -104,17 +104,21 @@ fn welcome(mut v: ui.View<Msg>, s: State) {
     let title = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(28.0, SEMIBOLD) }, color: .Some(l.text), opacity: arrive(age, 0.25) })
     let body = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(13.5, REGULAR) }, color: .Some(l.muted), opacity: arrive(age, 0.35) })
     let late = v.style(ui.Style { opacity: arrive(age, 0.5), group_opacity: age < 1.0 })
+    let (heading, story) = if std.os.windows() { ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este deja limpio tu PC. Nada se borra sin preguntarte y nada sale de aquí.") }
+        else if s.full_access { ("Todo listo", "$NAME ya puede ver todo tu disco. Nada se borra sin preguntarte y nada sale de tu Mac.") }
+        else { ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este deja limpio tu Mac.") }
     v.col("bienvenida", ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h }, align: .Center, justify: .Center }) { mut v =>
         v.stack("akaname", fixed(w, 190.0)) { mut v => creature(mut v, s, w, age, s.full_access) }
         v.decorative()
         gap_h(mut v, "a", 16.0)
-        v.text("titulo", if s.full_access { "Todo listo" } else { "Te damos la bienvenida a $NAME" }, title)
+        v.text("titulo", heading, title)
         gap_h(mut v, "b", 8.0)
-        v.text_box("cuento", if s.full_access { "$NAME ya puede ver todo tu disco. Nada se borra sin preguntarte y nada sale de tu Mac." } else { "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este deja limpio tu Mac." }, .Fixed { pt: 380.0 }, .Hug, body)
+        centered(mut v, "cuento", story, 380.0, 13.5, body)
         gap_h(mut v, "c", 22.0)
         v.col("pasos", ui.Box { style: late, w: .Fixed { pt: w }, align: .Center }) { mut v =>
-            permission(mut v, s, "disco", w, "internaldrive", "Acceso total al disco", if s.full_access { "Ya puede ver todas tus carpetas." } else { "Se abre Ajustes y arrastras el icono a la lista." }, s.full_access, .GiveAccess)
-            gap_h(mut v, "f", 20.0)
+            // Windows no tiene ese permiso: se empieza sin más.
+            if !std.os.windows() { permission(mut v, s, "disco", w, "internaldrive", "Acceso total al disco", if s.full_access { "Ya puede ver todas tus carpetas." } else { "Se abre Ajustes y arrastras el icono a la lista." }, s.full_access, .GiveAccess)
+            gap_h(mut v, "f", 20.0) }
             button(mut v, s, "empezar", if s.full_access { "Empezar" } else { "Empezar sin permiso" }, s.full_access, true, .Start)
         }
     }
@@ -165,7 +169,7 @@ fn home(mut v: ui.View<Msg>, s: State) {
     let l = s.look
     let columns = s.columns()
     let w = std.f32.floor((s.content_w() - GAP * (columns - 1).to_f32()) / columns.to_f32())
-    let cards = s.disks.len() + 2
+    let cards = s.cards()
     let measured = s.disks[s.current].measured
     let ready = s.disks[s.current].searched
     let months = if s.idle_days == 60u32 { "2 meses" } else { "1 mes" }
@@ -393,7 +397,7 @@ fn files(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
         if rows.is_empty() {
             v.col("lista", fixed(w, h)) { mut v =>
                 gap_h(mut v, "aire", 40.0)
-                empty_state(mut v, s, w, "folder", "Carpeta vacía", "O macOS no deja leerla.")
+                empty_state(mut v, s, w, "folder", "Carpeta vacía", "O ${os_name()} no deja leerla.")
             }
             return
         }
@@ -531,7 +535,8 @@ fn item_row(mut v: ui.View<Msg>, s: State, dev: bool, group: u64, index: u64, it
         write(mut v, detail, left, 23.0, room, 12.0, REGULAR, if item.warning.is_some() && !item.locked { l.warning } else { l.muted }, LEFT)
         checkbox(mut v, s, "casilla", "${item.title}, $bytes, $reason", if item.selected { .On } else { .Off }, enabled, toggle.clone())
         if icons {
-            if item.app is .Some(app) { app_icon(mut v, app, if item.locked { 0.6 } else { 1.0 }) }
+            if std.os.windows() { glyph(mut v, s, "display") } // Blood no dibuja el icono de un `.exe`.
+            else if item.app is .Some(app) { app_icon(mut v, app, if item.locked { 0.6 } else { 1.0 }) }
             else { glyph(mut v, s, "folder") }
         }
         spoken(mut v, item.title)
@@ -634,13 +639,13 @@ fn app_row(mut v: ui.View<Msg>, s: State, a: AppUse, top: f64, w: f32) {
         write(mut v, cpu, w - 12.0 - 2.0 * COLUMN, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
         write(mut v, size(a.memory), w - 24.0 - COLUMN, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
         write(mut v, total, w - 12.0, 14.0, COLUMN - 8.0, 12.0, MONO, l.text, RIGHT)
-        let kind = match a.kind { .Window => "Abierta", .MenuBar => "En la barra de menús", .Background => "En segundo plano", .System => "Servicio de macOS" }
+        let kind = match a.kind { .Window => "Abierta", .MenuBar => "En la barra de menús", .Background => "En segundo plano", .System => if std.os.windows() { "Parte de Windows" } else { "Servicio de macOS" } }
         let many = if a.processes > 1 { ", ${a.processes} procesos" } else { "" }
         let room = w - 3.0 * COLUMN - 60.0
         write(mut v, a.name, 48.0, 5.5, room, 13.0, MEDIUM, l.text, LEFT)
         write(mut v, "$kind desde hace ${duration(age)}$many", 48.0, 23.0, room, 12.0, REGULAR, over(l.muted, l.text, 0.2), LEFT)
         // Solo las apps tienen icono propio; el genérico de ejecutable no dice nada.
-        if a.path.ends_with(".app") { app_icon(mut v, a.path, 1.0) } else { glyph(mut v, s, if a.kind == AppKind.System { "memorychip" } else { "terminal" }) }
+        if a.path.ends_with(".app") { app_icon(mut v, a.path, 1.0) } else { glyph(mut v, s, if a.kind == AppKind.System { "memorychip" } else if std.os.windows() && is_open(a) { "display" } else { "terminal" }) }
         spoken(mut v, "${a.name}, CPU $cpu, ${size(a.memory)}, $total")
     }
     v.on_input { move e =>
@@ -776,6 +781,7 @@ fn listed(mut v: ui.View<Msg>, s: State, q: Question) {
             let bytes_w = v.measure_text(bytes, font(11.5, MONO)) + 1.0
             write(mut v, bytes, 388.0, y, bytes_w, 11.5, MONO, l.muted, RIGHT)
             let label = tail(mut v, row.label, font(11.5, MONO), 366.0 - bytes_w)
+            if row.label.contains(":/") { label = native(label) }
             write(mut v, label, 12.0, y, 366.0 - bytes_w, 11.5, MONO, if keep && i > 0 { l.muted } else { l.text }, LEFT)
         }
     }

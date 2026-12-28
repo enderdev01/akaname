@@ -221,9 +221,9 @@ pub struct State {
 
 pub fn State.new(home: str, real: bool, move disks: Vec<Disk>, full_access: bool, look: Scheme) -> State needs { std.sys.Fs, std.sys.Clock } {
     let s = State { home: home.clone(), real, full_access, look, disks: [], explore: Explore { path: home.clone() }, now: seconds_now() }
-    let saved = "$home/Library/Caches/$APP_ID/disco.bin"
+    let saved = if std.os.windows() { "$home/AppData/Local/$APP_ID/disco.bin" } else { "$home/Library/Caches/$APP_ID/disco.bin" }
     for d in move disks {
-        let file: Option<str> = if real && d.mount == "/" { .Some(saved.clone()) } else { .None }
+        let file: Option<str> = if real && is_boot(d.mount, home) { .Some(saved.clone()) } else { .None }
         s.disks.push(DiskState { disk: move d, saved: file })
     }
     s.welcome = real && !exists(greeted(home))
@@ -232,7 +232,7 @@ pub fn State.new(home: str, real: bool, move disks: Vec<Disk>, full_access: bool
 }
 
 /// Existe cuando ya se vio la bienvenida.
-fn greeted(home: str) -> str { "$home/Library/Application Support/$APP_ID/bienvenida" }
+fn greeted(home: str) -> str { if std.os.windows() { "$home/AppData/Local/$APP_ID/bienvenida" } else { "$home/Library/Application Support/$APP_ID/bienvenida" } }
 
 pub fn State.mount(s: State) -> str { s.disks[s.current].disk.mount.clone() }
 
@@ -253,7 +253,7 @@ pub fn State.groups(s: State, dev: bool) -> [Group] from { s } { if dev { s.find
 /// Lo que se usa del disco y el análisis no pudo ver.
 pub fn State.missing(s: State) -> u64 {
     let d = s.disks[s.current].disk
-    if !s.real || d.mount != "/" || s.disks[s.current].partial { return 0 }
+    if !s.real || !is_boot(d.mount, s.home) || s.disks[s.current].partial { return 0 }
     let used = d.total - std.num.min(d.free, d.total)
     used - std.num.min(s.disks[s.current].tree.bytes, used)
 }
@@ -281,7 +281,14 @@ pub fn State.follow(mut s: State, bytes: u64, files: u64, folders: u64) {
     s.scan_bytes = bytes
     s.scan_files = files
     let all = s.disks[s.current].disk.items
-    if !s.disks[s.current].scanning || all == 0 || folders == 0 { return }
+    if !s.disks[s.current].scanning || folders == 0 { return }
+    if all == 0 {
+        // Un disco de Windows que no es NTFS no dice cuántos archivos tiene: se compara con lo que hay usado.
+        let d = s.disks[s.current].disk
+        let used = d.total - std.num.min(d.free, d.total)
+        if std.os.windows() && used > 0 { s.share = std.num.max(s.share, std.num.min(bytes.to_f32() / used.to_f32(), 0.99)) }
+        return
+    }
     // De lo que falta no se sabe qué parte son carpetas: se supone un 40 %, y pesa menos cuanto menos queda.
     let rest = (all - std.num.min(files + folders, all)).to_f32() * 0.4
     let share = std.num.min(folders.to_f32() / (folders.to_f32() + rest), 0.99)
@@ -298,6 +305,9 @@ const SIDEBAR: f32 = 212.0
 const CARD: f32 = 92.0
 const GAP: f32 = 12.0
 
+/// Aire encima del contenido. En Windows los botones de la ventana están arriba a la derecha y lo taparían.
+pub fn top_pad() -> f32 { if std.os.windows() { 42.0 } else { 18.0 } }
+
 pub fn State.content_w(s: State) -> f32 { s.w - SIDEBAR - 40.0 }
 
 pub fn State.status_h(s: State) -> f32 {
@@ -306,8 +316,11 @@ pub fn State.status_h(s: State) -> f32 {
     0.0
 }
 
+/// Tarjetas del inicio: los discos, Desarrollo y Basura.
+pub fn State.cards(s: State) -> u64 { s.disks.len() + 2 }
+
 pub fn State.columns(s: State) -> u64 {
-    let cards = s.disks.len() + 2
+    let cards = s.cards()
     if s.content_w() / cards.to_f32() > 210.0 { cards } else { std.num.min(cards, 3) }
 }
 
@@ -315,9 +328,9 @@ pub fn State.list_w(s: State) -> f32 { std.num.max(std.num.min(s.content_w() * 0
 
 /// Tamaño del mapa en la pantalla actual.
 pub fn State.map_size(s: State) -> (f32, f32) {
-    let h = s.h - s.status_h() - 36.0
+    let h = s.h - s.status_h() - 18.0 - top_pad()
     if s.screen == Screen.Explore { return (std.num.max(s.content_w() - s.list_w() - 14.0, 1.0), std.num.max(h - 36.0, 1.0)) }
-    let (cards, columns) = (s.disks.len() + 2, s.columns())
+    let (cards, columns) = (s.cards(), s.columns())
     let rows = ((cards + columns - 1) / columns).to_f32()
     let banner: f32 = if s.needs_access() { 46.0 + GAP } else { 0.0 }
     (std.num.max(s.content_w(), 1.0), std.num.max(h - rows * (CARD + GAP) - banner - 20.0 - GAP, 1.0))

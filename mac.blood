@@ -28,7 +28,8 @@ pub fn c_path(path: str) -> Option<std.bytes.Bytes> {
 }
 
 /// La ruta es la verdadera: existe, sin enlaces simbólicos y con las mayúsculas del disco.
-pub fn is_canonical(path: str) -> bool needs { Mac } {
+pub fn is_canonical(path: str) -> bool needs { Mac, Win } {
+    if std.os.windows() { return !path.is_empty() && win_canonical(path) == path }
     let .Some(raw) = c_path(path) else { return false }
     let out: Vec<u8> = Vec.filled(1025, 0u8)
     if Mac.realpath(raw, mut out).is_none() { return false }
@@ -36,7 +37,8 @@ pub fn is_canonical(path: str) -> bool needs { Mac } {
 }
 
 /// Evita que leer iCloud descargue archivos que solo están en la nube.
-pub fn never_download() needs { Mac } {
+pub fn never_download() needs { Mac, Win } {
+    if std.os.windows() { return }
     // IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF
     let _ = Mac.setiopolicy_np(3, 0, 1)
 }
@@ -44,7 +46,8 @@ pub fn never_download() needs { Mac } {
 @derive(Copy)
 pub struct Capacity { total: u64, free: u64, items: u64, hidden: bool }
 
-pub fn capacity(mount: str) -> Option<Capacity> needs { Mac } {
+pub fn capacity(mount: str) -> Option<Capacity> needs { Mac, Win } {
+    if std.os.windows() { return win_capacity(mount) }
     let .Some(raw) = c_path(mount) else { return .None }
     let info: Vec<u8> = Vec.filled(2168, 0u8)
     let ok = try { let _ = Mac.statfs(raw, mut info)?; true } catch { std.os.Errno { .. } => false }
@@ -58,7 +61,8 @@ pub fn capacity(mount: str) -> Option<Capacity> needs { Mac } {
     })
 }
 
-pub fn all_pids() -> Vec<i32> needs { Mac } {
+pub fn all_pids() -> Vec<i32> needs { Mac, Win } {
+    if std.os.windows() { return [] }
     let buf: Vec<u8> = Vec.filled(65536, 0u8)
     let count = Mac.proc_listallpids(mut buf, 65536)
     let pids: Vec<i32> = []
@@ -67,8 +71,17 @@ pub fn all_pids() -> Vec<i32> needs { Mac } {
 }
 
 /// Carpeta de trabajo de cada proceso abierto.
-pub fn working_folders() -> Vec<str> needs { Mac } {
+pub fn working_folders() -> Vec<str> needs { Mac, Win } {
     let found: Vec<str> = []
+    if std.os.windows() {
+        for p in win_read(true) {
+            if p.folder.len() < 4 { continue }
+            // Cada programa la escribe a su manera: se compara como está en el disco.
+            let real = win_canonical(p.folder)
+            found.push(if real.is_empty() { p.folder.clone() } else { real })
+        }
+        return found
+    }
     let info: Vec<u8> = Vec.filled(2352, 0u8)
     for pid in all_pids() {
         if Mac.proc_pidinfo(pid, 9, 0, mut info, 2352) != 2352 { continue }

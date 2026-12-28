@@ -44,7 +44,9 @@ pub fn spoken(mut v: ui.View<Msg>, label: str) {
 }
 
 pub fn icon(mut v: ui.View<Msg>, key: str, symbol: str, size: f32, color: ui.Color) {
-    v.system_symbol(key, symbol, size + 2.0, size * 0.86, 1u8, ui.IconTint.Color { color })
+    // Los que Windows no tiene saldrían como un punto.
+    let known = if !std.os.windows() { symbol } else { match symbol { "internaldrive" => "display", "square.split.2x1" => "rectangle.split.2x1.fill", _ => symbol } }
+    v.system_symbol(key, known, size + 2.0, size * 0.86, 1u8, ui.IconTint.Color { color })
     v.decorative()
 }
 
@@ -253,6 +255,19 @@ fn tongue(x: f32, breath: f32, u: f32, reach: f32, age: f32) -> ui.canvas.Pt {
     pt(x + 3.0 + reach * (0.25 * u + 0.75 * u * u * (3.0 - 2.0 * u)), 113.0 + breath * (1.0 - u) + 40.0 * fall * std.num.min(reach / 90.0, 1.0) + wave)
 }
 
+/// Texto de varias líneas centrado. En Windows Blood solo centra una línea: ahí se reparte a mano, una por texto.
+pub fn centered(mut v: ui.View<Msg>, key: str, body: str, width: f32, size: f32, style: ui.StyleId) {
+    if !std.os.windows() { v.text_box(key, body, .Fixed { pt: width }, .Hug, style); return }
+    let f = font(size, ui.FACE_REGULAR)
+    let lines: Vec<str> = [""]
+    for word in body.split(" ") {
+        let last = lines.len() - 1
+        let longer = if lines[last].is_empty() { word.clone() } else { "${lines[last]} $word" }
+        if v.measure_text(longer, f) > width { lines.push(word.clone()) } else { lines[last] = longer }
+    }
+    for i in 0..lines.len() { v.text("$key $i", lines[i], style) }
+}
+
 /// Título y explicación en el centro cuando no hay nada que mostrar.
 pub fn empty_state(mut v: ui.View<Msg>, s: State, w: f32, symbol: str, title: str, body: str) {
     let l = s.look
@@ -262,7 +277,7 @@ pub fn empty_state(mut v: ui.View<Msg>, s: State, w: f32, symbol: str, title: st
         icon(mut v, "i", symbol, 26.0, l.outline)
         gap_h(mut v, "aire", 6.0)
         v.text("titulo", title, heading)
-        v.text_box("cuerpo", body, .Fixed { pt: std.num.min(440.0, w) }, .Hug, text)
+        centered(mut v, "cuerpo", body, std.num.min(440.0, w), 13.0, text)
     }
 }
 

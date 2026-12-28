@@ -146,6 +146,7 @@ pub fn relative_to(path: str, dir: str) -> Option<str> {
 
 /// Carpetas de `home` donde se buscan proyectos: ni ocultas ni de las apps.
 pub fn may_hold_projects(name: str) -> bool {
+    if std.os.windows() { return !name.starts_with(".") && !in_cloud(name) && !one_of(name.lower(), ["appdata", "scoop", "application data", "local settings"]) }
     !name.starts_with(".") && name != "Library" && name != "Applications"
 }
 
@@ -154,7 +155,8 @@ fn from_apple(owner: str) -> bool {
 }
 
 /// Lo único que se borra sin pasar por la Papelera. Se comprueba al proponer y otra vez justo antes de borrar.
-pub fn cleanable(path: str, home: str) -> bool needs { std.sys.Fs, Mac } {
+pub fn cleanable(path: str, home: str) -> bool needs { std.sys.Fs, Mac, Win } {
+    if std.os.windows() { return win_cleanable(path, home) }
     let .Some(rel) = relative_to(path, home) else { return false }
     // Un enlace simbólico en cualquier parte de la ruta llevaría a otro sitio.
     if rel.is_empty() || !is_canonical(path) { return false }
@@ -199,7 +201,8 @@ fn bundled(name: str) -> bool {
 }
 
 /// Por qué no se puede mover a la Papelera, o nada si se puede.
-pub fn protected(path: str, home: str) -> Option<str> needs { Mac } {
+pub fn protected(path: str, home: str) -> Option<str> needs { Mac, Win } {
+    if std.os.windows() { return win_protected(path, home) }
     if under(home, path) { return .Some("Contiene tu carpeta personal") }
     if !is_canonical(path) { return .Some("Es un enlace a otro lugar") }
     let all = path.split("/")

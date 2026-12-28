@@ -1,0 +1,381 @@
+namespace limpia_blood
+
+// Lo propio de Windows. Todo ocurre en carpetas temporales que crea la propia prueba.
+
+test "las rutas van con una sola barra por dentro y con la de Windows por fuera" {
+    if !std.os.windows() { return }
+    std.r#test.assert_eq("carpeta", slashes("C:\\Users\\yo\\"), "C:/Users/yo")
+    std.r#test.assert_eq("raíz", slashes("C:\\"), "C:")
+    std.r#test.assert_eq("vuelta", native("C:/Users/yo"), "C:\\Users\\yo")
+    std.r#test.assert_eq("raíz de vuelta", native("C:"), "C:\\")
+    std.r#test.assert_eq("hija", std.path.join("C:", "Users"), "C:/Users")
+    std.r#test.assert_eq("madre", std.path.parent("C:/Users") ?? "nada", "C:")
+    assert under("C:/Users/yo", "C:") && !under("D:/x", "C:") && is_boot("C:", "C:/Users/yo") && !is_boot("D:", "C:/Users/yo")
+}
+
+test "los pesos se leen como en el Explorador" {
+    if !std.os.windows() { return }
+    std.r#test.assert_eq("cero", size(0), "0 B")
+    std.r#test.assert_eq("KB", size(38912), "38 KB")
+    std.r#test.assert_eq("MB", size(1310720), "1.2 MB")
+    std.r#test.assert_eq("GB", size(494384795648), "460 GB")
+    std.r#test.assert_eq("TB", size(2199023255552), "2.0 TB")
+}
+
+test "en el mapa, lo de Windows va aparte y tus carpetas de la raíz no" {
+    if !std.os.windows() { return }
+    let user = Node { name: "yo", bytes: 5000000, is_dir: true, children: [Node { name: "AppData", bytes: 5000000, is_dir: true }] }
+    let tree = Node { name: "C:", bytes: 45000000, is_dir: true }
+    tree.children.push(Node { name: "Windows", bytes: 20000000, is_dir: true })
+    tree.children.push(Node { name: "Program Files", bytes: 9000000, is_dir: true })
+    tree.children.push(Node { name: "pagefile.sys", bytes: 8000000 })
+    tree.children.push(Node { name: "Users", bytes: 5000000, is_dir: true, children: [move user] })
+    tree.children.push(Node { name: "DEV", bytes: 3000000, is_dir: true })
+    let names: Vec<str> = []
+    for b in home_blocks(tree, "C:", "C:/Users/yo", 0) { names.push("${b.label} ${b.bytes / 1000000}") }
+    std.r#test.assert_eq("cuadros", std.text.join(names, ", "), "Programas 9, Datos de apps (AppData) 5, DEV 3, Windows 28")
+}
+
+/// Un enlace de carpeta como los de Windows (*junction*), que no pide ser administrador.
+fn junction(link: str, target: str) -> bool needs { std.sys.Process } {
+    run("cmd.exe", ["/c", "mklink", "/J", native(link), native(target)]).is_some()
+}
+
+test "mide lo que ocupa, cuenta una vez los enlaces duros y no sigue los de carpeta" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = "${slashes(std.sys.Fs.resolve(dir.path())?)}/raiz"
+        let out = "${slashes(std.sys.Fs.resolve(dir.path())?)}/fuera"
+        put_sized(root, "a/grande", 3000000)?
+        put_sized(root, "a/b/mediano", 1500000)?
+        put_sized(root, "a/b/日本-🚀", 10)?
+        put_sized(out, "ajeno", 50000000)?
+        let p = Progress.new()
+        let before = scan(root, p)
+        assert before.files == 3u32
+        // Se ocupa por bloques: algo más que el contenido, nunca menos ni mucho más.
+        assert before.bytes >= 4500000 && before.bytes < 4500000 + 3 * 65536
+        assert detail("$root/a/b").find("日本-🚀").is_some()
+
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$root/a/grande"), std.path.OsPath.from_str("$root/a/b/copia"))?
+        assert junction("$root/enlace", out)
+        assert junction("$root/a/vuelta", root)
+        let after = scan(root, Progress.new())
+        std.r#test.assert_eq("enlace duro", after.files, 4u32)
+        std.r#test.assert_eq("mismo peso", after.bytes, before.bytes)
+        assert after.find("enlace").is_none()
+
+        // Al entrar en un enlace a mano tampoco se llega a su destino.
+        assert detail("$root/enlace").bytes == 0
+        let rows = listing(root, after, false)
+        for r in rows { if r.name == "enlace" { assert r.is_dir && r.bytes == 0 } }
+        std.r#test.assert_eq("filas", rows.len(), 2)
+    }
+}
+
+test "un archivo comprimido pesa lo que ocupa" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = slashes(std.sys.Fs.resolve(dir.path())?)
+        put_sized(root, "x", 8000000)?
+        assert run("compact.exe", ["/c", native("$root/x")]).is_some()
+        assert scan(root, Progress.new()).bytes < 4000000
+    }
+}
+
+test "lee rutas de más de 260 letras" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = slashes(std.sys.Fs.resolve(dir.path())?)
+        let deep = ""
+        for _i in 0..6u64 { deep.push("una-carpeta-con-un-nombre-bastante-largo-para-llegar-al-limite/") }
+        put_sized(root, "${deep}x", 2000000)?
+        let p = Progress.new()
+        assert scan(root, p).bytes >= 2000000
+        assert p.denied.load(.Relaxed) == 0
+    }
+}
+
+test "una carpeta que no existe no se inventa" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, std.tasks.PoolTasks } {
+        let p = Progress.new()
+        assert scan("C:/no-existe-jamas-akaname", p).bytes == 0
+        assert p.denied.load(.Relaxed) == 1
+    }
+}
+
+test "la unidad de tu carpeta personal aparece con su tamaño" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, Mac, Win } {
+        let home = personal()
+        let boot: u64 = 0
+        for d in disks() {
+            assert d.mount.len() == 2 && d.total > d.free && !d.name.is_empty()
+            if is_boot(d.mount, home) { boot = boot + 1 }
+        }
+        assert boot == 1
+    }
+}
+
+test "en Windows solo se borra lo que prueba ser regenerable" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, Mac, Win } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        let chrome = "AppData/Local/Google/Chrome/User Data"
+        for path in [
+            "DEV/web/package.json", "DEV/web/node_modules/a/x", "DEV/web/src/x", "DEV/suelto/node_modules/x", "DEV/api/Cargo.toml", "DEV/api/target/x", "DEV/docs/target/x",
+            "DEV/instalada/resources/app/package.json", "DEV/instalada/resources/app/node_modules/x",
+            "OneDrive/web/package.json", "OneDrive/web/node_modules/x", "OneDrive - Empresa/web/package.json", "OneDrive - Empresa/web/node_modules/x",
+            "scoop/apps/x/package.json", "scoop/apps/x/node_modules/x", "AppData/Local/Programs/x/package.json", "AppData/Local/Programs/x/node_modules/x",
+            "AppData/Roaming/npm/package.json", "AppData/Roaming/npm/node_modules/x", "AppData/Roaming/discord/Cache/x", "AppData/Roaming/discord/Preferences",
+            "AppData/Local/npm-cache/_cacache/x", "AppData/Local/npm-cache/otra/x", "AppData/Local/pip/Cache/x", ".cargo/registry/x", ".cargo/bin/x",
+            "AppData/Local/NVIDIA/DXCache/x", "AppData/Local/CrashDumps/x.dmp", "AppData/Local/CrashDumps/notas.txt", "AppData/Local/Microsoft/Edge/User Data/Default/Cache/x",
+            "$chrome/Default/Cache/x", "$chrome/Default/Preferences", "$chrome/Default/Network/Cookies", "$chrome/Default/History", "$chrome/ShaderCache/x", "$chrome/Local State",
+            "$chrome/Default/Extensions/Cache/x", "$chrome/Suelto/Cache/x", "AppData/Local/Mozilla/Firefox/Profiles/a.b/cache2/x", "AppData/Local/Mozilla/Firefox/Profiles/a.b/otra/x", "Documents/tesis/x",
+        ] { put(home, path)? }
+        for path in ["DEV/web/node_modules", "DEV/api/target", "AppData/Local/npm-cache/_cacache", "AppData/Local/pip/Cache", ".cargo/registry", "AppData/Local/NVIDIA/DXCache",
+            "AppData/Local/CrashDumps/x.dmp", "$chrome/Default/Cache", "$chrome/ShaderCache", "$chrome/Default/Network/Cookies", "AppData/Local/Mozilla/Firefox/Profiles/a.b/cache2"] {
+            std.r#test.assert_eq(path, cleanable("$home/$path", home), true)
+        }
+        for path in ["DEV", "DEV/web", "DEV/web/src", "DEV/suelto/node_modules", "DEV/docs/target", "DEV/instalada/resources/app/node_modules", "OneDrive/web/node_modules", "OneDrive - Empresa/web/node_modules",
+            "scoop/apps/x/node_modules", "AppData/Local/Programs/x/node_modules", "AppData/Roaming/npm/node_modules", "AppData/Roaming/discord/Cache", "AppData/Local/npm-cache", "AppData/Local/npm-cache/otra", ".cargo", ".cargo/bin",
+            "AppData/Local/CrashDumps", "AppData/Local/CrashDumps/notas.txt", "AppData/Local/Microsoft/Edge/User Data/Default/Cache", chrome, "$chrome/Default", "$chrome/Default/History", "$chrome/Default/Extensions/Cache", "$chrome/Suelto/Cache",
+            "AppData/Local/Mozilla/Firefox/Profiles/a.b", "AppData/Local/Mozilla/Firefox/Profiles/a.b/otra", "Documents/tesis", "AppData", "AppData/Local",
+            "dev/web/node_modules", "DEV/web/node_modules/", "DEV/web/src/../node_modules", "DEV\\web\\node_modules", "DEV/web/no-existe"] {
+            std.r#test.assert_eq(path, cleanable("$home/$path", home), false)
+        }
+        for path in [home.clone(), "C:", "C:/", "C:/Windows", "C:/Program Files", "", "/"] { std.r#test.assert_eq(path, cleanable(path, home), false) }
+    }
+}
+
+test "en Windows lo importante está protegido de la Papelera" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, Mac, Win } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        for path in [".ssh/id", ".aws/x", "Documents/tesis/x", "DEV/web/x", "NTUSER.DAT", "OneDrive/x/y", "AppData/Roaming/x/y", "AppData/Local/Programs/x/y", "DEV/juegos/steamapps/common/x", "Desktop/x", "Saved Games/x/y"] { put(home, path)? }
+        for path in [".ssh", ".ssh/id", ".aws", "Documents", "Desktop", "Saved Games", "NTUSER.DAT", "OneDrive", "OneDrive/x", "AppData", "AppData/Roaming/x", "AppData/Local/Programs/x", "DEV/juegos/steamapps/common", "documents/tesis", "no-existe"] {
+            std.r#test.assert_eq(path, protected("$home/$path", home).is_some(), true)
+        }
+        for path in ["DEV", "DEV/web", "Documents/tesis", "Desktop/x", "Saved Games/x"] { std.r#test.assert_eq(path, protected("$home/$path", home) ?? "", "") }
+        for path in [home.clone(), "C:", "C:/", "C:/Users", "C:/Windows", "C:/Windows/System32", "C:/Program Files", "C:/Program Files/Common Files", "C:/ProgramData", "C:/pagefile.sys", "/"] {
+            std.r#test.assert_eq(path, protected(path, home).is_some(), true)
+        }
+    }
+}
+
+test "borrar no sale de la carpeta, ni por enlaces, y puede con solo lectura y rutas largas" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        let mods = "$home/DEV/web/node_modules"
+        for path in ["DEV/web/package.json", "DEV/web/src/main.ts", "DEV/web/node_modules/a/b/x", "Documents/tesis/x", "Documents/suelto"] { put(home, path)? }
+        let deep = ""
+        for _i in 0..6u64 { deep.push("una-carpeta-con-un-nombre-bastante-largo-para-llegar-al-limite/") }
+        put(home, "DEV/web/node_modules/${deep}x")?
+        for i in 0..1500u64 { put(home, "DEV/web/node_modules/muchos/archivo-con-nombre-$i")? }
+        put(home, "DEV/web/node_modules/lectura")?
+        assert run("attrib.exe", ["+R", "+H", native("$mods/lectura")]).is_some()
+        assert junction("$mods/enlace", "$home/Documents") && junction("$mods/a/vuelta", "$home/DEV/web")
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$home/Documents/suelto"), std.path.OsPath.from_str("$mods/duro"))?
+        assert Win.remove("$mods/enlace") != 0
+        std.r#test.assert_eq("borra", delete(mods, home) ?? "", "")
+        assert !exists(mods) && exists("$home/DEV/web/src/main.ts") && exists("$home/DEV/web/package.json")
+        assert exists("$home/Documents/tesis/x") && exists("$home/Documents/suelto")
+
+        // Tampoco si toda la carpeta es un enlace.
+        assert junction(mods, "$home/Documents")
+        assert delete(mods, home).is_some() && trash(mods, home).is_some()
+        assert exists("$home/Documents/tesis/x") && exists(mods)
+    }
+}
+
+/// Las pruebas que dejan algo fuera de su carpeta temporal solo corren si se piden: `AKANAME_PRUEBAS_REALES=1 blood test`.
+fn outside_allowed() -> bool needs { std.sys.Env } { (std.sys.Env.var("AKANAME_PRUEBAS_REALES") ?? "") == "1" }
+
+/// Lo que esta prueba dejó en la Papelera, solo para mirarlo: Windows apunta la ruta original en «$I…» y guarda lo demás en «$R…».
+fn in_bin(mark: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let found: Vec<(str, str)> = []
+    let wide: Vec<u8> = []
+    for b in std.bytes.of_str(mark) { wide.push(b); wide.push(0u8) }
+    let bin = "C:/${"$"}Recycle.Bin"
+    for owner in list_names(bin) {
+        for name in list_names("$bin/$owner") {
+            if name.len() < 3 || name.byte(0) != 36u8 || name.byte(1) != 73u8 { continue }
+            let data = try { std.sys.Fs.read("$bin/$owner/$name")? } catch { std.sys.IoError { .. } => continue }
+            let same = false
+            for i in 0..data.len() { if i + wide.len() <= data.len() && data[i..i + wide.len()] == wide[0..wide.len()] { same = true; break } }
+            if same { found.push(("$bin/$owner/$name", "$bin/$owner/${"$"}R${name[2..name.len()]}")) }
+        }
+    }
+    found
+}
+
+test "la Papelera guarda lo que se le manda, y lo que no cabe se queda donde está" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        // Deja en tu Papelera dos archivos de prueba, de un byte cada uno.
+        if !outside_allowed() || !home.starts_with("C:/") { return }
+        let mark = "papelera-${std.sys.Clock.wall().ns}"
+        put(home, "Documents/$mark/foto.htm")?
+        put(home, "Documents/$mark/foto_files/x")?
+        let page = Item { title: "foto", action: .Trash, paths: ["$home/Documents/$mark/foto.htm"] }
+        std.r#test.assert_eq("sin confirmar", clean(page, home, []) ?? "", "Falta confirmarlo")
+        seal(mut page)
+        std.r#test.assert_eq("archivo", clean(page, home, []) ?? "", "")
+        assert !exists("$home/Documents/$mark/foto.htm") && exists("$home/Documents/$mark/foto_files/x")
+        std.r#test.assert_eq("carpeta", trash("$home/Documents/$mark", home) ?? "", "")
+        assert !exists("$home/Documents/$mark") && exists("$home/Documents")
+        let mine = in_bin(mark)
+        std.r#test.assert_eq("en la Papelera", mine.len(), 2)
+        for (_note, kept) in mine { assert exists(kept) }
+
+        // Un archivo hueco: dice pesar 900 GB y no ocupa nada.
+        put_sized(home, "Documents/hueco", 0)?
+        let big = native("$home/Documents/hueco")
+        assert run("fsutil.exe", ["sparse", "setflag", big.clone()]).is_some() && run("fsutil.exe", ["file", "seteof", big, "900000000000"]).is_some()
+        std.r#test.assert_eq("no cabe", trash("$home/Documents/hueco", home) ?? "", "No cabe en la Papelera y Windows lo borraría para siempre")
+        assert exists("$home/Documents/hueco")
+    }
+}
+
+/// Apunta un programa de prueba en tu lista de instalados, con un «desinstalador» que solo deja una marca.
+fn register(key: str, folder: str, order: str) needs { std.sys.Process } {
+    let at = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$key"
+    for (name, value) in [("DisplayName", "Prueba de Akaname"), ("InstallLocation", folder.clone()), ("UninstallString", order.clone())] {
+        assert run("reg.exe", ["add", at.clone(), "/v", name.clone(), "/t", "REG_SZ", "/d", value.clone(), "/f"]).is_some()
+    }
+}
+
+fn unregister(key: str) needs { std.sys.Process } {
+    let _ = run("reg.exe", ["delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$key", "/f"])
+}
+
+test "desinstalar abre el desinstalador del programa y no borra nada por su cuenta" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        for id in ["", "u", "u/", "x/algo", "u/..", "u/no-existe-jamas-akaname"] { assert uninstall(["$home/x"], id, home) { _p => true }.is_some() }
+        // Lo demás apunta un programa de prueba en tu registro y luego lo quita.
+        if !outside_allowed() { return }
+        let folder = "$home/AppData/Local/Programs/Prueba"
+        for path in ["AppData/Local/Programs/Prueba/x", "AppData/Local/Programs/Otra/x"] { put(home, path)? }
+        // El desinstalador es una copia de `where.exe`: se abre, no encuentra nada y termina.
+        std.sys.Fs.write("$folder/quitar ahora.exe", std.sys.Fs.read("C:/Windows/System32/where.exe")?)?
+        let key = "akaname-prueba-${std.sys.Clock.wall().ns}"
+        defer unregister(key)
+        register(key, native(folder), "${native(folder)}\\quitar ahora.exe /Q nada")
+        assert removable_app(folder, home) && !removable_app("$home/AppData/Local/Programs/Otra", home)
+        assert (protected("$folder/x", home) ?? "").len() > 0 && protected(folder, home).is_some()
+        let (item, problem) = inspect(folder, home)
+        std.r#test.assert_eq("problema", problem ?? "", "")
+        std.r#test.assert_eq("nombre", item.title, "Prueba de Akaname")
+        let q = question([item.clone()], home)
+        assert q.data.is_none() && q.rows.len() == 1
+        std.r#test.assert_eq("botón", q.button, "Abrir desinstalador")
+        std.r#test.assert_eq("se abre", clean(q.items[0], home, []) ?? "", "")
+        assert exists("$folder/x")
+        // Con otro dueño, con una ruta de más o con un identificador raro, nada.
+        assert uninstall([folder.clone()], "u/otro", home) { _p => true }.is_some()
+        assert uninstall([folder.clone(), "$home/AppData"], "u/$key", home) { _p => true }.is_some()
+        // Una orden que no es un programa de verdad no se ejecuta.
+        register(key, native(folder), "C:\\no existe\\quitar.exe /S")
+        assert uninstall([folder.clone()], "u/$key", home) { _p => true }.is_some()
+        // Dos dueños para la misma carpeta: no se sabe a cuál llamar.
+        let twin = "$key-b"
+        defer unregister(twin)
+        register(twin, native(folder), "C:\\x.exe")
+        assert !removable_app(folder, home)
+    }
+}
+
+test "sabe qué procesos hay, dónde trabajan y qué orden llevan" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit } {
+        let me = std.sys.Process.pid().to_u64()
+        let seen = false
+        for p in win_read(true) {
+            if p.process.pid.to_u64() != me { continue }
+            seen = true
+            assert p.process.path.contains("/") && !p.process.path.contains("\\") && p.folder.len() > 2 && !p.order.is_empty()
+            assert one_of(win_canonical(p.folder), working_folders())
+            // Quien borra es otro: con un programa abierto dentro, no se limpia.
+            assert (win_busy([std.path.parent(p.process.path) ?? ""], "C:/x") ?? "").contains("está abierto")
+        }
+        assert seen && win_busy(["C:/no-existe-jamas"], "C:/x").is_none()
+        for r in running_apps() { assert !r.name.is_empty() && r.pid > 0 }
+    }
+}
+
+test "en Windows los ayudantes van con su app" {
+    if !std.os.windows() { return }
+    let steam = "C:/Program Files (x86)/Steam/steam.exe"
+    let running: Vec<Running> = [Running { bundle: steam.clone(), name: "Steam", kind: .Window, pid: 1 }]
+    let now = Sample { processes: [proc(1, steam, 1, 100), proc(2, "C:/Program Files (x86)/Steam/bin/cef/steamwebhelper.exe", 1, 50), proc(3, "C:/Windows/System32/svchost.exe", 1, 5), proc(4, "C:/Program Files/nodejs/node.exe", 1, 7)], at_ns: 1 }
+    let apps = group(now, .None, running)
+    apps.sort_by { a, b => a.name.cmp(b.name) }
+    assert apps.len() == 3 && apps[0].name == "Steam" && apps[0].processes == 2 && apps[0].memory == 150 && apps[0].pid == Option<i32>.Some(1i32)
+    assert apps[1].name == "node" && apps[1].kind == AppKind.Background && apps[2].kind == AppKind.System
+}
+
+test "encuentra cachés de Windows sin importar las mayúsculas, y los proyectos de la raíz" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        let vivaldi = "AppData/Local/Vivaldi/User Data"
+        for path in ["AppData/Local/pip/Cache/x", "AppData/Local/D3DSCache/x", "$vivaldi/Default/Cache/x", "$vivaldi/Default/Preferences", "$vivaldi/Default/Network/Cookies", "AppData/Local/CrashDumps/a.dmp", "Downloads/Algo Setup 1.2.exe", "Downloads/portatil.exe", "Downloads/a.msi"] { aged(home, path, 0)? }
+        let found = search(home, 60u32)
+        let seen: Vec<str> = []
+        for g in found.dev { for i in g.items { seen.push("${g.title}: ${i.title}") } }
+        for g in found.junk { for i in g.items { seen.push("${g.title}: ${i.title}"); assert i.bytes > 0 && !(i.selected && g.title == "Cookies") } }
+        seen.sort()
+        std.r#test.assert_eq("hallazgos", std.text.join(seen, ", "), "Cachés de apps: Vivaldi, Cachés de herramientas: pip, Cookies: Vivaldi, Gráficos de juegos: DirectX, Instaladores descargados: Algo Setup 1.2.exe, Instaladores descargados: a.msi, Registros: a.dmp")
+    }
+    std.r#test.assert_eq("raíz", project_base("D:/Proyectos/web/node_modules", "C:/Users/yo") ?? "", "D:")
+    std.r#test.assert_eq("personal", project_base("C:/Users/yo/web/node_modules", "C:/Users/yo") ?? "", "C:/Users/yo")
+    for path in ["C:/DEV", "C:/Riot Games/x/node_modules", "C:/Program Files/x/node_modules", "C:/Users/otra/web/node_modules", "C:/Users/yo/AppData/x", "C:/Users/yo"] { assert project_base(path, "C:/Users/yo").is_none() }
+}
+
+test "en Windows se va de Inicio a Explorar con el ratón y el teclado" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        sample_home(home)?
+        let s = app(home)
+        settle(mut s)
+        let w = ui.Scene.open<Msg>(4096, s.w, s.h)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Move { x: 60.0, y: 66.0 }, draw, take)
+        w.input_with(mut s, .Down { x: 60.0, y: 66.0 }, draw, take)
+        w.input_with(mut s, .Up { x: 60.0, y: 66.0 }, draw, take)
+        assert s.screen == Screen.Home
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Key { key: .Tab }, draw, take)
+        std.r#test.assert_eq("voz", w.a11y.speak(w.focused()), "Explorar, button")
+        w.input_with(mut s, .Key { key: .Enter }, draw, take)
+        assert s.screen == Screen.Explore
+    }
+}

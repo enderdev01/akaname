@@ -1,6 +1,7 @@
 namespace limpia_blood
 
 test "los pesos se leen como en el Finder" {
+    if std.os.windows() { return } // De macOS; las de Windows están en win_tests.blood.
     std.r#test.assert_eq("cero", size(0), "0 B")
     std.r#test.assert_eq("KB", size(38000), "38 KB")
     std.r#test.assert_eq("MB", size(1250000), "1.2 MB")
