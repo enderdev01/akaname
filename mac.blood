@@ -12,6 +12,7 @@ pub shareable extern service Mac {
     fn getuid() -> u32 = "getuid";
     fn mach_timebase_info(@ptr mut info: [u32]) -> i32 = "mach_timebase_info";
     fn sysctlbyname(@ptr name: [u8], @ptr mut out: [u8], mut size: u64, new: Option<std.ffi.Ptr<u8>>, new_size: u64) -> i32 = "sysctlbyname";
+    fn setpriority(which: i32, who: u32, priority: i32) -> i32 = "setpriority";
     fn setiopolicy_np(kind: i32, scope: i32, policy: i32) -> i32 = "setiopolicy_np";
 }
 
@@ -41,6 +42,14 @@ pub fn never_download() needs { Mac, Win } {
     if std.os.windows() { return }
     // IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF
     let _ = Mac.setiopolicy_np(3, 0, 1)
+}
+
+/// Pone este hilo por detrás de todo lo demás, en procesador y en disco, o lo devuelve a lo normal.
+// shortcut: solo macOS; en Windows el análisis de fondo solo usa menos hilos. Si se nota, SetThreadPriority en win.c.
+pub fn step_aside(on: bool) needs { Mac } {
+    if std.os.windows() { return }
+    // PRIO_DARWIN_THREAD, este hilo, PRIO_DARWIN_BG
+    let _ = Mac.setpriority(3, 0u32, if on { 4096 } else { 0 })
 }
 
 @derive(Copy)

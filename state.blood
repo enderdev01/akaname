@@ -10,7 +10,7 @@ pub const APP_ID: str = "dev.onilabs.akaname"
 pub enum Access { Disk, Apps }
 
 @derive(Copy, Eq, Show)
-pub enum Screen { Home, Explore, Dev, Junk, Resources }
+pub enum Screen { Home, Explore, Dev, Junk, Apps, Kinds, Resources }
 
 @derive(Copy, Eq, Show)
 pub enum Filter { All, Open, Background }
@@ -54,6 +54,10 @@ pub enum Msg {
     Fold { title: str }
     PickFilter { filter: Filter }
     PickSort { sort: Sort }
+    PickKind { kind: Kind }
+    /// Lo escrito en el buscador de Apps o de Categorías.
+    Find { text: str }
+    PieceMenu { index: u64, x: f32, y: f32 }
     /// Otro hilo dejó algo en el canal.
     Wake
     Tick
@@ -73,10 +77,11 @@ pub enum Msg {
 }
 
 pub enum Job {
-    Scan { mount: str, home: str, real: bool, first: bool, saved: Option<str>, full_access: bool }
+    Scan { mount: str, home: str, real: bool, first: bool, saved: Option<str>, full_access: bool, gentle: bool }
     List { path: str, known: Option<Node>, measuring: bool }
     Clean { items: Vec<Item>, home: str }
     Inspect { path: str, home: str }
+    ListApps { home: str, real: bool }
     Measure { previous: Option<Sample> }
     Reveal { path: str }
     OpenUrl { url: str }
@@ -94,6 +99,7 @@ pub enum Event {
     Listed { path: str, rows: Vec<Node>, small: Option<Node> }
     /// Lo que se quitaría con una app, o por qué no se puede.
     Inspected { item: Item, problem: Option<str> }
+    AppsListed { apps: Vec<Installed> }
     Cleaning { done: u64, title: str }
     Cleaned { outcomes: Vec<Outcome>, freed: u64 }
     Measured { sample: Sample, apps: Vec<AppUse>, ram: u64, swap: u64 }
@@ -109,6 +115,8 @@ pub struct DiskState {
     /// Ya se buscó qué limpiar.
     searched: bool = false,
     scanning: bool = false,
+    /// El análisis en marcha lo empezó la app sola: va despacio y no mueve nada de sitio.
+    gentle: bool = false,
     denied: u64 = 0,
     scanned: u64 = 0,
     /// Dónde se guarda su análisis. Solo el disco de arranque.
@@ -212,6 +220,17 @@ pub struct State {
     swap: u64 = 0,
     filter: Filter = .All,
     sort: Sort = .Now,
+    /// Apps que se pueden desinstalar, de la más pesada a la más ligera, y si ya se buscaron.
+    installed: Vec<Installed> = [],
+    listed: bool = false,
+    /// App cuya pregunta se está preparando: medirla puede tardar segundos.
+    inspecting: Option<str> = .None,
+    catalog: Catalog = Catalog {},
+    kind: Kind = .Video,
+    query: str = "",
+    /// Lo de `catalog` que se ve: sus posiciones, hasta `MAX_ROWS`, y cuántas cosas son en total.
+    found: Vec<u64> = [],
+    matched: u64 = 0,
     /// Último aviso al que ya se le puso hora de irse.
     told: u64 = 0,
     clipboard: Option<str> = .None,
@@ -238,7 +257,7 @@ pub fn State.new(home: str, real: bool, move disks: Vec<Disk>, full_access: bool
     s.welcome = real && !exists(greeted(home))
     // macOS reinicia la app al dar el permiso: quien ya lo dio sigue donde estaba, al final.
     if s.welcome && full_access && !std.os.windows() { s.step = LAST_STEP }
-    if !s.welcome { s.scan() }
+    if !s.welcome { s.scan(false) }
     s
 }
 
@@ -276,10 +295,20 @@ pub fn State.missing(s: State) -> u64 {
 
 pub fn State.needs_access(s: State) -> bool { !s.full_access && s.disks[s.current].denied > 0 && s.missing() > 5000000000 }
 
-fn State.scan(mut s: State) {
+/// Cada cuánto se vuelve a medir solo, contado desde que terminó el último análisis.
+const RESCAN_SECONDS: u64 = 1800
+
+/// Toca volver a medir y no se interrumpe nada.
+fn State.due(s: State) -> bool {
+    let d = s.disks[s.current]
+    !s.welcome && d.measured && !d.partial && !d.scanning && s.work.is_none() && s.ask.is_none() && s.now >= d.scanned + RESCAN_SECONDS
+}
+
+fn State.scan(mut s: State, gentle: bool) {
     let at = s.current
     if s.disks[at].scanning { return }
     s.disks[at].scanning = true
+    s.disks[at].gentle = gentle
     s.scan_bytes = 0
     s.scan_files = 0
     s.share = 0.0
@@ -288,7 +317,7 @@ fn State.scan(mut s: State) {
     s.forgotten.clear()
     s.jobs.push(.Scan {
         mount: s.disks[at].disk.mount.clone(), home: s.home.clone(), real: s.real, first: !s.disks[at].measured,
-        saved: s.disks[at].saved.clone(), full_access: s.full_access,
+        saved: s.disks[at].saved.clone(), full_access: s.full_access, gentle,
     })
 }
 

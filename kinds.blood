@@ -1,0 +1,117 @@
+namespace akaname
+
+// En qué se va el disco por clase de cosa: vídeos, imágenes, juegos… Sale del árbol ya medido, sin volver a leer nada.
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Video, Image, Audio, Game, App, Document, Archive, Dev, Other }
+
+/// En el orden de `Kind`: la posición es también su color.
+pub const KINDS: [Kind; 9] = [Kind.Video, Kind.Image, Kind.Audio, Kind.Game, Kind.App, Kind.Document, Kind.Archive, Kind.Dev, Kind.Other]
+
+pub fn kind_label(kind: Kind) -> str {
+    match kind {
+        .Video => "Vídeos",
+        .Image => "Imágenes",
+        .Audio => "Audio",
+        .Game => "Juegos",
+        .App => "Apps",
+        .Document => "Documentos",
+        .Archive => "Comprimidos",
+        .Dev => "Desarrollo",
+        .Other => "Otros",
+    }
+}
+
+fn kind_at(kind: Kind) -> u64 {
+    for i in 0..KINDS.len { if KINDS[i] == kind { return i } }
+    KINDS.len - 1
+}
+
+/// Un archivo, o una carpeta que por dentro es una sola cosa: una app, un juego, una fototeca.
+pub struct Piece { path: str, kind: Kind, bytes: u64, is_dir: bool }
+
+pub struct Catalog {
+    /// Peso por categoría, en el orden de `KINDS`.
+    totals: Vec<u64> = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64],
+    /// De mayor a menor.
+    pieces: Vec<Piece> = [],
+}
+
+const VIDEO: [str; 13] = ["mp4", "mov", "mkv", "avi", "m4v", "webm", "wmv", "flv", "mpg", "mpeg", "mts", "m2ts", "3gp"]
+const IMAGE: [str; 19] = ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "avif", "tif", "tiff", "bmp", "raw", "cr2", "cr3", "nef", "arw", "dng", "psd", "svg"]
+const AUDIO: [str; 10] = ["mp3", "m4a", "wav", "flac", "aac", "ogg", "opus", "aif", "aiff", "wma"]
+const DOCUMENT: [str; 17] = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "txt", "rtf", "csv", "epub", "odt", "ods", "md"]
+const ARCHIVE: [str; 14] = ["zip", "rar", "7z", "gz", "tgz", "tar", "bz2", "xz", "zst", "dmg", "pkg", "iso", "msi", "msix"]
+/// Carpetas donde cada tienda deja un juego por subcarpeta. Las de Steam van dentro de «steamapps/common».
+const GAME_STORES: [str; 4] = ["epic games", "xboxgames", "gog games", "riot games"]
+
+/// La categoría de un archivo, por su extensión.
+pub fn file_kind(name: str) -> Kind {
+    let parts = name.lower().split(".")
+    if parts.len() < 2 { return .Other }
+    let ending = parts[parts.len() - 1].clone()
+    if one_of(ending, VIDEO) { .Video }
+    else if one_of(ending, IMAGE) { .Image }
+    else if one_of(ending, AUDIO) { .Audio }
+    else if one_of(ending, DOCUMENT) { .Document }
+    else if one_of(ending, ARCHIVE) { .Archive }
+    else { .Other }
+}
+
+struct Sorter { games: Vec<str>, dev: Vec<str>, out: Vec<Piece> = [] }
+
+/// La categoría de una carpeta que se cuenta entera, o nada si hay que mirar dentro. `parent` es la ruta que la contiene.
+fn folder_kind(s: Sorter, node: Node, parent: str, path: str) -> Option<Kind> {
+    if node.artifact.is_some() || node.name == ".git" || one_of(path, s.dev) { return .Some(.Dev) }
+    let low = node.name.lower()
+    if low.ends_with(".app") { return .Some(if one_of(path, s.games) { .Game } else { .App }) }
+    if low.ends_with(".photoslibrary") || low.ends_with(".aplibrary") { return .Some(.Image) }
+    if low.ends_with(".musiclibrary") || low.ends_with(".logicx") || low.ends_with(".band") { return .Some(.Audio) }
+    if low.ends_with(".tvlibrary") || low.ends_with(".imovielibrary") || low.ends_with(".fcpbundle") { return .Some(.Video) }
+    let holder = leaf(parent).lower()
+    if parent.lower().ends_with("/steamapps/common") || one_of(holder, GAME_STORES) { return .Some(.Game) }
+    if low == ".minecraft" || low == "minecraft" && holder == "application support" { return .Some(.Game) }
+    // En Windows cada programa es una carpeta, salvo las tiendas, que llevan sus juegos dentro.
+    if (holder == "program files" || holder == "program files (x86)") && !one_of(low, GAME_STORES) && node.find("steamapps").is_none() { return .Some(.App) }
+    .None
+}
+
+fn sort_out(mut s: Sorter, node: Node, path: str) {
+    for c in node.children {
+        let at = std.path.join(path, c.name)
+        if !c.is_dir { s.out.push(Piece { path: at, kind: file_kind(c.name), bytes: c.bytes, is_dir: false }); continue }
+        if folder_kind(s, c, path, at) is .Some(kind) { s.out.push(Piece { path: at, kind, bytes: c.bytes, is_dir: true }) }
+        else { sort_out(mut s, c, at) }
+    }
+}
+
+/// Reparte un disco por categorías. `games` son las apps que se declaran juego.
+/// Lo de menos de 1 MB no está en el árbol, y lo del sistema no se mira: los dos se suman en «Otros».
+pub fn catalog(tree: Node, mount: str, home: str, move games: Vec<str>) -> Catalog {
+    let dev: Vec<str> = ["$home/Library/Developer", "/opt/homebrew"]
+    for c in if std.os.windows() { win_tool_caches() } else { tool_caches() } { dev.push("$home/${c.path}") }
+    let s = Sorter { games, dev }
+    if mount == "/" && home != "/" {
+        for root in [home.clone(), "/Applications", "/Users/Shared", "/opt"] {
+            if relative_to(root, mount) is .Some(rel) { if tree.find(rel) is .Some(n) { sort_out(mut s, n, root) } }
+        }
+    } else if std.os.windows() && home != mount {
+        for c in tree.children { if c.is_dir && !owned_by_windows(c.name) { sort_out(mut s, c, std.path.join(mount, c.name)) } }
+    } else { sort_out(mut s, tree, mount) }
+    let done = Catalog { pieces: std.mem.take(mut s.out) }
+    let known: u64 = 0
+    for p in done.pieces {
+        if p.kind == Kind.Other { continue }
+        done.totals[kind_at(p.kind)] = done.totals[kind_at(p.kind)] + p.bytes
+        known = known + p.bytes
+    }
+    done.totals[KINDS.len - 1] = tree.bytes - std.num.min(known, tree.bytes)
+    done.pieces.sort_by { a, b => b.bytes.cmp(a.bytes) }
+    done
+}
+
+/// El nombre contiene lo escrito, sin distinguir mayúsculas.
+pub fn matches(name: str, query: str) -> bool {
+    let wanted = query.trim().lower()
+    wanted.is_empty() || name.lower().contains(wanted)
+}

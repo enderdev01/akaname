@@ -11,8 +11,53 @@ pub fn removable_app(path: str, home: str) -> bool needs { Mac, Win } {
 
 /// El identificador que la app declara, si es uno normal.
 pub fn bundle_id(app: str) -> Option<str> needs { std.sys.Process } {
-    let id = (run("/usr/bin/plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", "$app/Contents/Info.plist"]) ?? "").trim().clone()
+    let id = declared(app, "CFBundleIdentifier")
     if is_id(id) { .Some(id) } else { .None }
+}
+
+/// Un valor de la ficha de la app, vacío si no lo tiene.
+fn declared(app: str, key: str) -> str needs { std.sys.Process } {
+    (run("/usr/bin/plutil", ["-extract", key.clone(), "raw", "-o", "-", "$app/Contents/Info.plist"]) ?? "").trim().clone()
+}
+
+/// Una app de la lista para desinstalar.
+pub struct Installed {
+    name: str,
+    path: str,
+    /// Dónde guarda sus datos: ajustes, cachés y copias temporales.
+    data: Vec<str> = [],
+    game: bool = false,
+    /// Pesos, según el último análisis del disco. Los pone `State.weigh`.
+    bytes: u64 = 0,
+    data_bytes: u64 = 0,
+}
+
+/// Las apps que se pueden quitar. Con una carpeta de prueba (`real` falso) no mira las tuyas.
+pub fn installed(home: str, real: bool) -> Vec<Installed> needs { std.sys.Fs, std.sys.Process, Mac, Win } {
+    let found: Vec<Installed> = []
+    if std.os.windows() {
+        if !real { return found }
+        let programs = win_programs()
+        for p in programs {
+            if p.id.ends_with("/$APP_ID") || program_in(programs, p.folder).is_none() || under(home, p.folder) || !is_canonical(p.folder) { continue }
+            found.push(Installed { name: p.name.clone(), path: p.folder.clone() })
+        }
+        return found
+    }
+    let folders: Vec<str> = ["$home/Applications"]
+    if real { folders.push("/Applications") }
+    for folder in folders {
+        for n in list_names(folder) {
+            let path = "$folder/$n"
+            if !removable_app(path, home) { continue }
+            let id = bundle_id(path) ?? ""
+            if id.starts_with(APP_ID) { continue }
+            let app = Installed { name: stem(path), path: path.clone(), game: declared(path, "LSApplicationCategoryType").contains("games") }
+            for d in leftovers(id, app.name, home) { if exists(d) { app.data.push(d.clone()) } }
+            found.push(move app)
+        }
+    }
+    found
 }
 
 /// Con él se arman rutas: nada que pueda subir de carpeta ni nombrar una entera.

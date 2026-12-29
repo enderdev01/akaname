@@ -184,14 +184,16 @@ fn win_protected(path: str, home: str) -> Option<str> needs { Win } {
 pub struct Program { id: str, name: str, folder: str }
 
 /// El programa instalado justo en esa carpeta. Si dos dicen ser el dueño, ninguno.
-pub fn program_at(path: str) -> Option<Program> needs { Win } {
+pub fn program_at(path: str) -> Option<Program> needs { Win } { program_in(win_programs(), path) }
+
+fn program_in(programs: [Program], path: str) -> Option<Program> {
     if !has_drive(path) { return .None }
     let low = path.lower()
     let top = low.split("/")
     // Estas las comparten todos, aunque alguno diga que son suyas.
     if top.len() == 2 && (one_of(top[1], PROGRAM_FOLDERS) || owned_by_windows(top[1]) || top[1] == "users") { return .None }
     let found: Option<Program> = .None
-    for p in win_programs() {
+    for p in programs {
         if p.folder.lower() != low { continue }
         if found.is_some() { return .None }
         found = .Some(p.clone())

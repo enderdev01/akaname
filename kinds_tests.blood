@@ -1,0 +1,129 @@
+namespace akaname
+
+// Categorías, lista de apps y análisis automático, siempre sobre una carpeta de prueba.
+
+fn total(s: State, kind: Kind) -> u64 { s.catalog.totals[kind_at(kind)] }
+
+test "cada archivo va a su categoría y lo que es una sola cosa no se abre" {
+    for (name, kind) in [("a.MP4", Kind.Video), ("b.HEIC", Kind.Image), ("c.flac", Kind.Audio), ("d.pdf", Kind.Document), ("e.tar.gz", Kind.Archive), ("modelo.gguf", Kind.Other), ("sinpunto", Kind.Other), ("app.ts", Kind.Other)] {
+        std.r#test.assert_eq(name, file_kind(name), kind)
+    }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        sample_home(home)?
+        dated(home, "Movies/viaje.mov", 25000010, 3)?
+        dated(home, "Pictures/Fotos.photoslibrary/originals/0/clip.mov", 6000010, 3)?
+        dated(home, "Juegos/steamapps/common/Aventura/intro.mp4", 7000010, 3)?
+        dated(home, "DEV/tienda/node_modules/a/foto.png", 4000010, 200)?
+        let s = app(home)
+        settle(mut s)
+        assert total(s, .Video) >= 25000010 && total(s, .Video) < 26000000
+        assert total(s, .Image) >= 6000010 && total(s, .Image) < 7000000
+        assert total(s, .Game) >= 7000010 && total(s, .Game) < 8000000
+        let all: u64 = 0
+        for t in s.catalog.totals { all = all + t }
+        std.r#test.assert_eq("suman el disco", all, s.disks[0].tree.bytes)
+
+        tap(mut s, .Show { screen: .Kinds })
+        std.r#test.assert_eq("vídeos", s.found.len(), 1)
+        tap(mut s, .Find { text: " VIAJE " })
+        std.r#test.assert_eq("con mayúsculas", s.found.len(), 1)
+        tap(mut s, .Find { text: "nada" })
+        std.r#test.assert_eq("sin resultados", s.found.len(), 0)
+        tap(mut s, .Find { text: "" })
+        // Al borrarlo, sale de la lista y del total.
+        s.apply(.PieceMenu { index: s.found[0], x: 0.0, y: 0.0 })
+        assert s.menu.is_some()
+        s.menu = .None
+        std.sys.Fs.remove("$home/Movies/viaje.mov")?
+        let gone = Item { title: "viaje.mov", paths: ["$home/Movies/viaje.mov"], bytes: 25000010, action: .Trash }
+        s.receive(.Cleaned { outcomes: [Outcome { item: move gone, error: .None }], freed: 0 })
+        assert s.found.is_empty() && total(s, .Video) == 0
+    }
+}
+
+test "la sección de apps lista las de la carpeta de prueba, con sus datos, y pregunta antes de quitar" {
+    if std.os.windows() { return } // En Windows la lista sale del registro.
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        let id = "dev.prueba.ejemplo"
+        put_app(home, "Ejemplo", id)?
+        put_app(home, "Ligera", "dev.prueba.ligera")?
+        put_app(home, "Propia", APP_ID)?
+        dated(home, "Applications/Ejemplo.app/Contents/grande", 5000010, 0)?
+        dated(home, "Library/Caches/$id/x", 3000010, 0)?
+        let s = app(home)
+        settle(mut s)
+        tap(mut s, .Show { screen: .Apps })
+        std.r#test.assert_eq("sin contarse a sí misma", s.installed.len(), 2)
+        std.r#test.assert_eq("la más pesada primero", s.installed[0].name, "Ejemplo")
+        assert s.installed[0].bytes >= 5000010 && s.installed[0].data_bytes >= 3000010
+        tap(mut s, .Uninstall { path: s.installed[0].path.clone() })
+        assert s.inspecting.is_none() && exists("$home/Applications/Ejemplo.app")
+        let .Some(q) = s.ask else { fail std.NotFound {} }
+        assert q.data == Option<bool>.Some(true) && q.rows.len() == 2
+    }
+}
+
+test "vuelve a medir solo a los 30 minutos, sin interrumpir ni mover a la persona" {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        sample_home(home)?
+        let s = app(home)
+        s.now = seconds_now()
+        settle(mut s)
+        tap(mut s, .Open { path: "$home/DEV" })
+        s.now = s.disks[0].scanned + RESCAN_SECONDS - 1
+        s.apply(.Tick)
+        assert s.jobs.is_empty()
+        s.now = s.now + 1
+        // Con una pregunta abierta, espera.
+        s.ask = .Some(Question { title: "", button: "", lines: [], items: [] })
+        s.apply(.Tick)
+        assert s.jobs.is_empty()
+        s.ask = .None
+        dated(home, "DEV/nuevo/x", 6000010, 0)?
+        s.apply(.Tick)
+        assert s.disks[0].scanning && s.disks[0].gentle && s.jobs.len() == 1
+        // Otro minuto con el análisis en marcha no lanza un segundo.
+        s.apply(.Tick)
+        std.r#test.assert_eq("uno solo", s.jobs.len(), 1)
+        let zoom = s.map.zoom
+        settle(mut s)
+        assert !s.disks[0].scanning && !s.disks[0].gentle
+        assert s.node("$home/DEV/nuevo").is_some()
+        std.r#test.assert_eq("sigue en su sitio", s.explore.path, "$home/DEV")
+        std.r#test.assert_eq("sin animar", s.map.zoom, zoom)
+    }
+}
+
+test "se escribe en el buscador y el botón «⋯» abre las opciones sin salir de la lista" {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        dated(home, "Movies/viaje.mov", 25000010, 3)?
+        dated(home, "Movies/boda.mov", 5000010, 3)?
+        let s = app(home)
+        settle(mut s)
+        tap(mut s, .Show { screen: .Kinds })
+        let w = ui.Scene.open<Msg>(4096, s.w, s.h)
+        w.prefer(.Instant)
+        // El campo está arriba a la derecha.
+        press(mut w, mut s, s.w - 100.0, top_pad() + 23.0)
+        w.input_with(mut s, .Commit { text: "bod" }, draw, take)
+        std.r#test.assert_eq("escrito", s.query, "bod")
+        std.r#test.assert_eq("filtrado", s.found.len(), 1)
+        // La única fila: cabecera de 46, aire, reparto y la mitad de su alto.
+        press(mut w, mut s, s.w - 20.0 - 8.0 - 8.0 - 12.0, top_pad() + 46.0 + 14.0 + 10.0 + 14.0 + 22.0)
+        std.r#test.assert_eq("pantalla", s.screen, Screen.Kinds)
+        let .Some(menu) = s.menu else { fail std.NotFound {} }
+        assert menu.title.starts_with("boda.mov")
+    }
+}

@@ -165,19 +165,26 @@ fn list_into(path: str, mut buf: Vec<u8>) -> Option<Vec<Entry>> needs { Mac, Win
 }
 
 pub fn scan(root: str, p: Progress) -> Node needs { Mac, Win, std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    scan_live(root, "", p) { move _tree, _home => () }
+    scan_live(root, "", p, false) { move _tree, _home => () }
 }
 
 /// Mide con ocho hilos, primero `home`, y mientras tanto enseña copias de lo que lleva.
+/// `gentle` mide sin que se note, con dos hilos que ceden el paso: tarda minutos y es para lo que nadie está esperando.
 /// `show` recibe `true` una sola vez: cuando `home` ya está medida entera.
-pub fn scan_live(root: str, home: str, p: Progress, show: |move Node, bool| -> ()) -> Node
+pub fn scan_live(root: str, home: str, p: Progress, gentle: bool, show: |move Node, bool| -> ()) -> Node
     needs { Mac, Win, std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let board = std.sync.Mutex.new(Board.new(root, home, KEEP_BYTES))
     let once = std.sync.Mutex.new(Set.new<Shared>())
     let over = std.sync.Atomic.new(false)
     scope {
         let team = fork {
-            std.tasks.for_n_unordered(8, 8) { _i => work(board, once, p, KEEP_BYTES) }
+            let team_size: u64 = if gentle { 2 } else { 8 }
+            std.tasks.for_n_unordered(team_size, team_size) { _i =>
+                if gentle { step_aside(true) }
+                work(board, once, p, KEEP_BYTES)
+                // El hilo se reutiliza para otras cosas.
+                if gentle { step_aside(false) }
+            }
             over.store(true, .Release)
         }
         let told = false

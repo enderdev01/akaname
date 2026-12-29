@@ -45,7 +45,7 @@ pub fn spoken(mut v: ui.View<Msg>, label: str) {
 
 pub fn icon(mut v: ui.View<Msg>, key: str, symbol: str, size: f32, color: ui.Color) {
     // Los que Windows no tiene saldrían como un punto.
-    let known = if !std.os.windows() { symbol } else { match symbol { "internaldrive" => "display", "square.split.2x1" => "rectangle.split.2x1.fill", _ => symbol } }
+    let known = if !std.os.windows() { symbol } else { match symbol { "internaldrive" | "square.grid.2x2" => "display", "chart.pie" => "folder", "square.split.2x1" => "rectangle.split.2x1.fill", _ => symbol } }
     v.system_symbol(key, known, size + 2.0, size * 0.86, 1u8, ui.IconTint.Color { color })
     v.decorative()
 }

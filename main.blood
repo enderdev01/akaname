@@ -12,7 +12,7 @@ pub fn main() fails { std.sys.IoError } {
             let start = std.sys.Clock.now()
             // Con `HOME` dentro, también dice cuándo hubo algo que enseñar y cuándo quedó lista.
             let (first, ready): (u64, u64) = (0, 0)
-            let tree = scan_live(slashes(std.sys.Fs.resolve(args[1])?), if std.os.windows() { "" } else { std.sys.Env.var("HOME") ?? "" }, p) { move _tree, done =>
+            let tree = scan_live(slashes(std.sys.Fs.resolve(args[1])?), if std.os.windows() { "" } else { std.sys.Env.var("HOME") ?? "" }, p, false) { move _tree, done =>
                 let at = (std.sys.Clock.now() - start) / 1000000
                 if first == 0 { first = at }
                 if done { ready = at }

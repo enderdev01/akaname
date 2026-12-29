@@ -112,7 +112,7 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref
     })
     sh.on_change { info => .Resized { w: info.w, h: info.h, focused: info.focused } }
     // Solo se despierta mientras algo trabaja: en reposo no gasta.
-    if s.waiting > 0 || !s.jobs.is_empty() { sh.every("correo", std.time.millis(if s.disks[s.current].scanning && s.screen != Screen.Explore { 120 } else { 30 }), .Wake) }
+    if s.waiting > 0 || !s.jobs.is_empty() { sh.every("correo", std.time.millis(if s.disks[s.current].gentle && s.waiting <= 1 { 1000 } else if s.disks[s.current].scanning && s.screen != Screen.Explore { 120 } else { 30 }), .Wake) }
     if s.screen == Screen.Resources { sh.every("medir", std.time.millis(s.measure_ms().to_i64()), .Measure) }
     if s.granting.is_some() { sh.every("permiso", std.time.millis(400), .Watch) }
     if s.welcome && !s.still { sh.every("vida", std.time.millis(16), .Watch) }
@@ -149,7 +149,7 @@ fn capture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, folder: str, mu
     step = step + 1
     // Cada pantalla tiene doce vueltas para asentarse antes de la foto.
     if step % 12 != 0 { r.invalidate_all(); r.wake_now(); return }
-    let names: [str; 19] = ["1-inicio", "2-explorar", "3-menu", "4-confirmar", "5-desarrollo", "6-basura", "7-recursos", "8-inicio-claro", "9-explorar-claro", "10-desarrollo-claro", "11-bienvenida", "12-mapa", "13-secciones", "14-borrar", "15-permiso", "16-desinstalar", "17-pista-clic", "18-pista-opciones", "19-pista-menu"]
+    let names: [str; 21] = ["1-inicio", "2-explorar", "3-menu", "4-confirmar", "5-desarrollo", "6-basura", "7-recursos", "8-inicio-claro", "9-explorar-claro", "10-desarrollo-claro", "11-bienvenida", "12-mapa", "13-secciones", "14-borrar", "15-permiso", "16-desinstalar", "17-pista-clic", "18-pista-opciones", "19-pista-menu", "20-apps", "21-categorias"]
     let shot = step / 12 - 1
     if shot >= names.len { r.request_quit(); return }
     let file = "$folder/${names[shot]}.png"
@@ -176,6 +176,8 @@ fn capture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, folder: str, mu
         15 => { s.apply(.Cancel); s.apply(.Start) }
         16 => s.apply(.Open { path: dev })
         17 => s.apply(.RowMenu { index: 0, x: 420.0, y: 90.0 })
+        18 => { s.apply(.CloseMenu); s.apply(.EndTips); s.apply(.Show { screen: .Apps }) }
+        19 => s.apply(.Show { screen: .Kinds })
         _ => { s.welcome = false; s.apply(.Show { screen: .Home }); s.apply(.Uninstall { path: "${s.home}/Applications/Ejemplo.app" }) }
     }
     r.invalidate_all()
