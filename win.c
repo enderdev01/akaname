@@ -556,6 +556,7 @@ uint32_t getuid(void) { return UINT32_MAX; }
 int32_t mach_timebase_info(uint32_t *info) { (void)info; return -1; }
 int32_t sysctlbyname(const uint8_t *name, uint8_t *out, uint64_t *size, const uint8_t *value, uint64_t value_size) { (void)name; (void)out; (void)size; (void)value; (void)value_size; return -1; }
 int32_t setiopolicy_np(int32_t kind, int32_t scope, int32_t policy) { (void)kind; (void)scope; (void)policy; return -1; }
+int32_t setpriority(int32_t which, uint32_t who, int32_t priority) { (void)which; (void)who; (void)priority; return -1; }
 void akaname_guide_show(void) {}
 void akaname_guide_hide(void) {}
 int32_t akaname_guide_state(void) { return 3; }

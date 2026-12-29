@@ -355,7 +355,7 @@ test "encuentra cachés de Windows sin importar las mayúsculas, y los proyectos
     for path in ["C:/DEV", "C:/Riot Games/x/node_modules", "C:/Program Files/x/node_modules", "C:/Users/otra/web/node_modules", "C:/Users/yo/AppData/x", "C:/Users/yo"] { assert project_base(path, "C:/Users/yo").is_none() }
 }
 
-test "en Windows se va de Inicio a Explorar con el ratón y el teclado" {
+test "en Windows se va de Categorías a Explorar con el ratón y el teclado" {
     if !std.os.windows() { return }
     provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
@@ -368,10 +368,10 @@ test "en Windows se va de Inicio a Explorar con el ratón y el teclado" {
         let sh = ui.FakeShell {}
         w.prefer(.Instant)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        w.input_with(mut s, .Move { x: 60.0, y: 66.0 }, draw, take)
-        w.input_with(mut s, .Down { x: 60.0, y: 66.0 }, draw, take)
-        w.input_with(mut s, .Up { x: 60.0, y: 66.0 }, draw, take)
-        assert s.screen == Screen.Home
+        w.input_with(mut s, .Move { x: 60.0, y: 202.0 }, draw, take)
+        w.input_with(mut s, .Down { x: 60.0, y: 202.0 }, draw, take)
+        w.input_with(mut s, .Up { x: 60.0, y: 202.0 }, draw, take)
+        assert s.screen == Screen.Kinds
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
         w.input_with(mut s, .Key { key: .Tab }, draw, take)
         std.r#test.assert_eq("voz", w.a11y.speak(w.focused()), "Explorar, button")

@@ -5,7 +5,7 @@ namespace akaname
 pub fn run_job(move job: Job, p: Progress, stop: std.sync.Atomic<bool>, emit: |move Event| -> ())
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, Win, AppKit, std.tasks.Tasks } {
     match move job {
-        .Scan { mount, home, real, first, saved, full_access } => {
+        .Scan { mount, home, real, first, saved, full_access, gentle } => {
             let known: Option<()> = .None
             if first && saved is .Some(file) {
                 if load(file) is .Some(tree) {
@@ -21,7 +21,7 @@ pub fn run_job(move job: Job, p: Progress, stop: std.sync.Atomic<bool>, emit: |m
             // Si ya hay un análisis a la vista, uno a medias sería ver menos.
             let live = first && known.is_none()
             let told = false
-            let tree = scan_live(mount, if live { home } else { "" }, p) { move part, ready =>
+            let tree = scan_live(mount, if live { home } else { "" }, p, gentle) { move part, ready =>
                 if !ready { emit(.Partial { mount: mount.clone(), tree: part, findings: .None }); return }
                 emit(.Partial { mount: mount.clone(), tree: part.clone(), findings: .None })
                 let ours = search_home(part, mount, home, real, true)
@@ -65,6 +65,7 @@ pub fn run_job(move job: Job, p: Progress, stop: std.sync.Atomic<bool>, emit: |m
             emit(.Cleaned { outcomes, freed: after - std.num.min(before, after) })
         }
         .Inspect { path, home } => { let (item, problem) = inspect(path, home); emit(.Inspected { item, problem }) }
+        .ListApps { home, real } => emit(.AppsListed { apps: installed(home, real) })
         .Measure { previous } => {
             let running = running_apps()
             let sample = sample()

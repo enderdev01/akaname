@@ -20,6 +20,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     if s.screen == Screen.Resources { resources(mut v, s) }
                     else if s.screen == Screen.Home { home(mut v, s) }
                     else if s.screen == Screen.Explore { explore(mut v, s) }
+                    else if s.screen == Screen.Apps { installed_apps(mut v, s) }
+                    else if s.screen == Screen.Kinds { kinds(mut v, s) }
                     else { groups(mut v, s, s.screen == Screen.Dev) }
                 }
                 status(mut v, s)
@@ -42,10 +44,13 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
     let l = s.look
     v.stack("orilla", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill }) { mut v => v.col("lateral", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 16.0, top: 52.0, right: 16.0, bottom: 18.0 } }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(SIDEBAR - 1.0, 0.0, 1.0, s.h), fill: l.hairline })
+        // Por prioridad: primero lo que libera espacio, luego dónde mirar y al final lo que solo informa.
         nav(mut v, s, .Home, "house", "Inicio", 0)
-        nav(mut v, s, .Explore, "square.split.2x1", "Explorar", 0)
         nav(mut v, s, .Dev, "chevron.left.forwardslash.chevron.right", "Desarrollo", selected_bytes(s.findings.dev))
         nav(mut v, s, .Junk, "trash", "Basura", selected_bytes(s.findings.junk))
+        nav(mut v, s, .Apps, "square.grid.2x2", "Apps", 0)
+        nav(mut v, s, .Kinds, "chart.pie", "Categorías", 0)
+        nav(mut v, s, .Explore, "square.split.2x1", "Explorar", 0)
         nav(mut v, s, .Resources, "waveform.path.ecg", "Recursos", 0)
         v.spacer("aire", .Fill, .Fill)
         let d = s.disks[s.current]
@@ -118,7 +123,7 @@ fn welcome(mut v: ui.View<Msg>, s: State) {
     let (heading, story) = match s.step {
         0 => ("Te damos la bienvenida a $NAME", "Sale de noche a lamer la mugre, como en los cuentos japoneses. Este encuentra lo que llena tu $device y te ayuda a quitarlo.")
         1 => ("Mira en qué se va el espacio", "Cada color es una carpeta y cada cuadro, lo que pesa. Haz clic para entrar y clic derecho para ver qué puedes hacer.")
-        2 => ("Cuatro sitios donde mirar", "Están en la barra lateral. Desarrollo y Basura ya traen marcado lo que conviene quitar.")
+        2 => ("Dónde mirar", "Todo está en la barra lateral. Desarrollo y Basura ya traen marcado lo que conviene quitar.")
         3 => ("Nada se borra sin preguntarte", "Antes de aceptar ves la lista y cuánto pesa. Vaciar la Papelera tampoco se puede deshacer.")
         _ => if s.full_access { ("Todo listo", "$NAME ya puede ver tu disco. Funciona sin internet: nada sale de tu $device.") }
             else { ("Solo falta un permiso", "Sin él, macOS le esconde parte de tu disco. Funciona sin internet: nada sale de tu $device.") }
@@ -186,12 +191,12 @@ fn sample_map(mut v: ui.View<Msg>, s: State, w: f32) {
     v.decorative()
 }
 
-/// Las secciones de la barra lateral, con sus mismos iconos.
+/// Las secciones de la barra lateral, con sus mismos iconos. Caben cuatro tarjetas: las parecidas van juntas.
 fn places(mut v: ui.View<Msg>, s: State, w: f32) {
     let l = s.look
-    fact(mut v, s, w, "square.split.2x1", l.text, "Explorar", "Clic para entrar. Clic derecho para borrar o desinstalar.")
-    fact(mut v, s, w, "chevron.left.forwardslash.chevron.right", l.text, "Desarrollo", "Dependencias y compilaciones de proyectos sin tocar.")
-    fact(mut v, s, w, "trash", l.text, "Basura", "Cachés de apps, registros, instaladores usados y la Papelera.")
+    fact(mut v, s, w, "chevron.left.forwardslash.chevron.right", l.text, "Desarrollo y Basura", "Lo que se vuelve a generar, cachés, registros y la Papelera.")
+    fact(mut v, s, w, "square.grid.2x2", l.text, "Apps", "Desinstala una app junto con los datos que deja.")
+    fact(mut v, s, w, "square.split.2x1", l.text, "Categorías y Explorar", "Por vídeos, imágenes, juegos y documentos, o por carpetas.")
     fact(mut v, s, w, "waveform.path.ecg", l.text, "Recursos", "Qué apps usan más procesador y memoria ahora mismo.")
 }
 
@@ -660,6 +665,153 @@ fn app_icon(mut v: ui.View<Msg>, path: str, alpha: f32) {
 fn glyph(mut v: ui.View<Msg>, s: State, symbol: str) {
     let style = v.style(ui.Style { radius: 6.0, bg: .Some(s.look.track) })
     v.row("icono", ui.Box { style, align: .Center, justify: .Center, ..fixed(22.0, 22.0) }) { mut v => icon(mut v, "i", symbol, 13.0, s.look.muted) }
+}
+
+// ---- Apps
+
+/// Título y explicación de una pantalla, con su buscador a la derecha.
+fn searchable(mut v: ui.View<Msg>, s: State, title: str, about: str, ask: str) {
+    let l = s.look
+    let w = s.content_w()
+    v.row("cabecera", ui.Box { align: .Center, justify: .End, ..fixed(w, 46.0) }) { mut v =>
+        write(mut v, title, 0.0, 0.0, w - 220.0, 22.0, SEMIBOLD, l.text, LEFT)
+        write(mut v, about, 0.0, 29.0, w - 220.0, 13.0, REGULAR, l.muted, LEFT)
+        let style = v.style(ui.Style { radius: 9.0, bg: .Some(l.card), border_w: 1.0, border: .Some(over(l.hairline, l.text, 0.08)), font: font(13.0, REGULAR), color: .Some(if s.query.is_empty() { l.muted } else { l.text }), pad: ui.Insets.xy(10.0, 0.0) })
+        v.field("buscar", ask, s.query, ui.FieldSpec { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 32.0 }, style }) { move text => .Find { text } }
+    }
+    gap_h(mut v, "aire", 14.0)
+}
+
+fn installed_apps(mut v: ui.View<Msg>, s: State) {
+    let w = s.content_w()
+    searchable(mut v, s, "Apps", if std.os.windows() { "Abre el desinstalador de cada programa." } else { "Quita una app con sus cachés, temporales, ajustes y datos." }, "Buscar app")
+    let shown: Vec<u64> = []
+    for i in 0..s.installed.len() { if matches(s.installed[i].name, s.query) { shown.push(i) } }
+    if shown.is_empty() {
+        gap_h(mut v, "arriba", s.h * 0.2)
+        if !s.listed { empty_state(mut v, s, w, "square.grid.2x2", "Buscando tus apps", "Tarda un segundo.") }
+        else if s.installed.is_empty() { empty_state(mut v, s, w, "square.grid.2x2", "No hay apps que quitar", "Las que vienen con ${os_name()} no se pueden desinstalar.") }
+        else { empty_state(mut v, s, w, "square.grid.2x2", "Ninguna app se llama así", "Prueba con otro nombre.") }
+        return
+    }
+    v.scroll("instaladas", ui.Box { h: .Fill }) { mut v => for i in shown { installed_row(mut v, s, s.installed[i], w - 8.0) } }
+}
+
+fn installed_row(mut v: ui.View<Msg>, s: State, a: Installed, w: f32) {
+    let l = s.look
+    let style = row_style(mut v, s, l.surface, false, 8.0)
+    let total = a.bytes + a.data_bytes
+    // El peso sale del análisis: antes de tenerlo no se inventa.
+    let ready = s.disks[s.current].measured && !s.disks[s.current].partial
+    let bytes = if total > 0 { size(total) } else if ready { "Menos de 1 MB" } else { "Midiendo" }
+    let detail = if a.data_bytes > 0 { "${size(a.bytes)} la app y ${size(a.data_bytes)} sus datos" } else if !a.data.is_empty() { "Guarda pocos datos fuera de la app" } else if std.os.windows() { native(a.path) } else { "Sin datos fuera de la app" }
+    let waiting = if s.inspecting is .Some(p) { p == a.path } else { false }
+    v.row(a.path, ui.Box { style, align: .Center, pad: ui.Insets.xy(11.0, 0.0), ..fixed(w, 48.0) }) { mut v =>
+        let action = v.measure_text("Desinstalar", font(13.0, MEDIUM)) + 30.0
+        write(mut v, bytes, w - action - 27.0, 16.0, 110.0, 12.0, MONO, l.text, RIGHT)
+        let room = w - action - 195.0
+        write(mut v, a.name, 48.0, 7.0, room, 13.0, MEDIUM, l.text, LEFT)
+        write(mut v, detail, 48.0, 25.0, room, 12.0, REGULAR, over(l.muted, l.text, 0.2), LEFT)
+        if std.os.windows() { glyph(mut v, s, "display") } else { app_icon(mut v, a.path, 1.0) }
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        button(mut v, s, "quitar", if waiting { "Midiendo" } else { "Desinstalar" }, false, s.work.is_none() && s.inspecting.is_none(), .Uninstall { path: a.path.clone() })
+        spoken(mut v, "${a.name}, $bytes")
+    }
+}
+
+// ---- Categorías
+
+/// El color de una categoría; «Otros» va en gris.
+fn kind_tint(l: Scheme, at: u64) -> ui.Color { l.hue(if at + 1 < KINDS.len { .Some(at.to_u8()) } else { .None }) }
+
+const KIND_W: f32 = 196.0
+
+fn kinds(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    let w = s.content_w()
+    searchable(mut v, s, "Categorías", "En qué se va el disco. Lo de menos de 1 MB se suma en Otros.", "Buscar en ${kind_label(s.kind)}")
+    if s.catalog.pieces.is_empty() {
+        gap_h(mut v, "arriba", s.h * 0.2)
+        if s.disks[s.current].measured && !s.disks[s.current].partial { empty_state(mut v, s, w, "chart.pie", "Nada que repartir", "No hay archivos de más de 1 MB.") }
+        else { empty_state(mut v, s, w, "internaldrive", "Aún estoy midiendo el disco", "En cuanto termine verás aquí qué ocupa cada cosa.") }
+        return
+    }
+    let all: u64 = 0
+    for t in s.catalog.totals { all = all + t }
+    v.stack("reparto", fixed(w, 10.0)) { mut v =>
+        let x: f32 = 0.0
+        for i in 0..KINDS.len {
+            let part = w * s.catalog.totals[i].to_f32() / std.num.max(all, 1).to_f32()
+            if part >= 1.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, std.num.max(part - 1.0, 1.0), 10.0), radius: 2.0, fill: kind_tint(l, i) }) }
+            x = x + part
+        }
+    }
+    v.decorative()
+    gap_h(mut v, "tras reparto", 14.0)
+    v.row("cuerpo", ui.Box { gap: 14.0, h: .Fill }) { mut v =>
+        v.col("clases", ui.Box { w: .Fixed { pt: KIND_W }, h: .Fill, gap: 2.0 }) { mut v =>
+            for i in 0..KINDS.len {
+                let on = KINDS[i] == s.kind
+                let (label, bytes) = (kind_label(KINDS[i]), size(s.catalog.totals[i]))
+                let style = row_style(mut v, s, l.surface, on, 8.0)
+                v.stack(label, ui.Box { style, ..fixed(KIND_W, 32.0) }) { mut v =>
+                    v.on_click(.PickKind { kind: KINDS[i] })
+                    v.describe_radio(on)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(10.0, 11.0, 10.0, 10.0), radius: 3.0, fill: kind_tint(l, i) })
+                    write(mut v, label, 30.0, 7.5, 90.0, 13.0, MEDIUM, if on { l.text } else { l.muted }, LEFT)
+                    write(mut v, bytes, KIND_W - 9.0, 8.5, 72.0, 11.0, MONO, l.text, RIGHT)
+                    spoken(mut v, "$label, $bytes")
+                }
+            }
+        }
+        let room = w - KIND_W - 14.0
+        if s.found.is_empty() {
+            v.col("nada", ui.Box { w: .Fixed { pt: room }, h: .Fill }) { mut v =>
+                gap_h(mut v, "aire", 60.0)
+                if s.query.trim().is_empty() { empty_state(mut v, s, room, "folder", "Nada por aquí", "No hay ${kind_label(s.kind).lower()} de más de 1 MB.") }
+                else { empty_state(mut v, s, room, "folder", "Sin resultados", "Ningún nombre de esta categoría contiene lo que buscas.") }
+            }
+            return
+        }
+        v.scroll("cosas ${kind_label(s.kind)}", ui.Box { w: .Fixed { pt: room }, h: .Fill }) { mut v =>
+            for i in s.found { piece_row(mut v, s, i, room - 8.0) }
+            if s.matched > s.found.len() { v.stack("resto", fixed(room - 8.0, 30.0)) { mut v => write(mut v, "${thousands(s.matched - s.found.len())} más pequeños", 30.0, 7.0, room - 48.0, 12.0, REGULAR, l.muted, LEFT) } }
+        }
+    }
+}
+
+fn piece_row(mut v: ui.View<Msg>, s: State, index: u64, w: f32) {
+    let l = s.look
+    let p = s.catalog.pieces[index]
+    let name = leaf(p.path)
+    let folder = std.path.parent(p.path) ?? "/"
+    let bytes = size(p.bytes)
+    let style = row_style(mut v, s, l.surface, false, 8.0)
+    v.row(p.path, ui.Box { style, align: .Center, pad: ui.Insets.xy(8.0, 0.0), ..fixed(w, 44.0) }) { mut v =>
+        // Se abre donde está: así se ve qué tiene al lado.
+        v.on_click(.Open { path: folder.clone() })
+        write(mut v, bytes, w - 38.0, 14.0, 72.0, 11.5, MONO, l.text, RIGHT)
+        write(mut v, name, 32.0, 5.5, w - 150.0, 13.0, REGULAR, l.text, LEFT)
+        let place = tail(mut v, short(folder, s.home), font(11.5, REGULAR), w - 152.0)
+        write(mut v, if std.os.windows() { native(place) } else { place }, 32.0, 23.0, w - 150.0, 11.5, REGULAR, over(l.muted, l.text, 0.2), LEFT)
+        icon(mut v, "i", if p.is_dir { "folder" } else { "doc" }, 14.0, over(kind_tint(l, kind_at(p.kind)), l.text, 0.3))
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        let clear = v.style(ui.Style { radius: 6.0, hover_bg: .Some(over(l.surface, l.text, 0.14)) })
+        v.stack("mas", ui.Box { style: clear, ..fixed(24.0, 24.0) }) { mut v =>
+            // Con el teclado no hay punto donde pulsó: el menú sale arriba de la lista.
+            v.on_click(.PieceMenu { index, x: s.w - 280.0, y: 130.0 })
+            for dot in 0..3u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(6.0 + 4.5 * dot.to_f32(), 10.75, 2.5, 2.5), radius: 1.25, fill: l.muted }) }
+            spoken(mut v, "Opciones de $name")
+        }
+        v.on_input { move e => match e.kind { .Down { button: .Left, .. } => .Send(.PieceMenu { index, x: e.rect.x, y: e.rect.bottom() + 2.0 }), _ => .Pass } }
+        spoken(mut v, "$name, $bytes")
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => .Send(.PieceMenu { index, x: e.rect.x + e.x, y: e.rect.y + e.y })
+            _ => .Pass
+        }
+    }
 }
 
 // ---- Recursos

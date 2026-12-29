@@ -159,7 +159,7 @@ test "al reabrir pronto vale el análisis guardado, salvo que se haya limpiado" 
             // Primero se guarda; luego se reabre con una carpeta más.
             for _i in 0..2u64 {
                 s.disks[0] = DiskState { disk: s.disks[0].disk.clone(), saved: .Some(file.clone()) }
-                s.scan()
+                s.scan(false)
                 settle(mut s)
                 if _i == 0 {
                     dated(home, "DEV/$name/x", 5000010, 0)?

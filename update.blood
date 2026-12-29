@@ -8,7 +8,13 @@ pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Cloc
     match move msg {
         .Show { screen } => {
             if screen == Screen.Explore { let path = s.explore.path.clone(); s.navigate(path) }
-            else { s.screen = screen; if screen == Screen.Resources { s.measure() } }
+            else {
+                s.screen = screen
+                s.query = ""
+                if screen == Screen.Resources { s.measure() }
+                if screen == Screen.Apps { s.list_apps() }
+                if screen == Screen.Kinds { s.search() }
+            }
         }
         .Open { path } => { s.menu = .None; s.visit(path) }
         .Back => s.go_back()
@@ -17,7 +23,7 @@ pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Cloc
         .Reveal { path } => { s.menu = .None; s.jobs.push(.Reveal { path }) }
         .Copy { path } => { s.menu = .None; s.clipboard = .Some(native(path)) }
         .Ask { items } => { s.menu = .None; if s.work.is_none() { s.ask = .Some(question(move items, s.home)) } }
-        .Uninstall { path } => { s.menu = .None; if s.work.is_none() { s.jobs.push(.Inspect { path, home: s.home.clone() }) } }
+        .Uninstall { path } => { s.menu = .None; if s.work.is_none() && s.inspecting.is_none() { s.inspecting = .Some(path.clone()); s.jobs.push(.Inspect { path, home: s.home.clone() }) } }
         .ToggleData => {
             let .Some(q) = s.ask.take() else { return }
             if q.data is .Some(on) { q.data = .Some(!on) }
@@ -35,14 +41,14 @@ pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Cloc
             s.current = index
             let mount = s.mount()
             s.explore.path = if under(s.home, mount) { s.home.clone() } else { mount }
-            if !s.disks[index].measured { s.scan() }
+            if s.disks[index].measured { s.recount() } else { s.scan(false) }
         }
         .Start => {
             s.welcome = false
             s.granting = .None
             // Si no se puede guardar, solo se vuelve a ver la próxima vez.
             if s.real { try { std.sys.Fs.make_dir_all(std.path.parent(greeted(s.home)) ?? "/")?; std.sys.Fs.write(greeted(s.home), [])? } catch { std.sys.IoError { .. } => () } }
-            if !s.begun() { s.refresh_disks(); s.scan() }
+            if !s.begun() { s.refresh_disks(); s.scan(false) }
             s.tip = 1
             s.screen = .Home
         }
@@ -55,7 +61,7 @@ pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Cloc
         }
         .Scan => {
             s.refresh_disks()
-            s.scan()
+            s.scan(false)
         }
         .GiveAccess => { s.granting = .Some(.Disk); s.jobs.push(.OpenUrl { url: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" }) }
         .GiveAppAccess => { s.granting = .Some(.Apps); s.jobs.push(.OpenUrl { url: "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles" }) }
@@ -75,9 +81,24 @@ pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Cloc
         }
         .PickFilter { filter } => { s.filter = filter }
         .PickSort { sort } => { s.sort = sort; sort_apps(mut s.apps, sort) }
+        .PickKind { kind } => { s.kind = kind; s.search(); return }
+        .Find { text } => { s.query = text; s.search(); return }
+        .PieceMenu { index, x, y } => {
+            // Como en `RowMenu`: el botón avisa al pulsar y al soltar.
+            if s.menu.is_some() || index >= s.catalog.pieces.len() { return }
+            let p = s.catalog.pieces[index].clone()
+            s.menu = .Some(s.file_menu(p.path, leaf(p.path), p.bytes, p.is_dir, x, y))
+            return
+        }
         .Wake => return
         .Watch => return
-        .Tick => return
+        .Tick => {
+            if !s.due() { return }
+            // Un disco pudo desconectarse: medirlo ahora lo dejaría vacío.
+            s.refresh_disks()
+            if s.due() { s.scan(true) }
+            return
+        }
         .Measure => { s.measure(); return }
         .Resized { w, h, focused } => { s.w = w; s.h = h; s.focused = focused; s.menu = .None }
         .MapMove { x, y } => { s.map.x = x; s.map.y = y; s.map.hovered = tile_at(s.map.tiles, x, y); return }
@@ -180,6 +201,55 @@ pub fn State.measure_ms(s: State) -> u64 {
     if !moving { 600 } else if s.focused { 2000 } else { 5000 }
 }
 
+// ---- Apps y categorías
+
+fn State.list_apps(mut s: State) { s.jobs.push(.ListApps { home: s.home.clone(), real: s.real }) }
+
+/// Peso de una ruta en el disco donde está. Cero si pesa menos de 1 MB o aún no se midió.
+fn State.weight(s: State, path: str) -> u64 {
+    for d in s.disks {
+        if !d.measured { continue }
+        if relative_to(path, d.disk.mount) is .Some(rel) { if d.tree.find(rel) is .Some(n) { return n.bytes } }
+    }
+    0
+}
+
+/// Pone a cada app lo que pesa según el último análisis.
+fn State.weigh(mut s: State) {
+    let apps = std.mem.take(mut s.installed)
+    for i in 0..apps.len() {
+        let bytes = s.weight(apps[i].path)
+        let data: u64 = 0
+        for p in apps[i].data { data = data + s.weight(p) }
+        apps[i].bytes = bytes
+        apps[i].data_bytes = data
+    }
+    apps.sort_by { a, b => (b.bytes + b.data_bytes).cmp(a.bytes + a.data_bytes) }
+    s.installed = move apps
+}
+
+/// Vuelve a repartir por categorías lo que hay en el árbol.
+fn State.recount(mut s: State) {
+    s.weigh()
+    let at = s.current
+    if !s.disks[at].measured || s.disks[at].partial { return }
+    let games: Vec<str> = []
+    for a in s.installed { if a.game { games.push(a.path.clone()) } }
+    s.catalog = catalog(s.disks[at].tree, s.disks[at].disk.mount, s.home, move games)
+    s.search()
+}
+
+/// Lo que se ve de la categoría elegida.
+fn State.search(mut s: State) {
+    s.found.clear()
+    s.matched = 0
+    for i in 0..s.catalog.pieces.len() {
+        if s.catalog.pieces[i].kind != s.kind || !matches(leaf(s.catalog.pieces[i].path), s.query) { continue }
+        s.matched = s.matched + 1
+        if s.found.len() < MAX_ROWS { s.found.push(i) }
+    }
+}
+
 // ---- Recorrer carpetas
 
 /// Abre una carpeta y la guarda en el historial, como el Finder.
@@ -280,7 +350,9 @@ pub fn State.receive(mut s: State, move event: Event) needs { std.sys.Fs, std.sy
         .Cleaning { done, title } => {
             if s.work is .Some(w) { let total = w.total; s.work = .Some(Work { done, total, title }) }
         }
+        .AppsListed { apps } => { s.installed = apps; s.listed = true; s.recount() }
         .Inspected { item, problem } => {
+            s.inspecting = .None
             if problem is .Some(why) { s.tell(why.clone(), []) }
             else if s.work.is_none() && s.ask.is_none() { s.ask = .Some(question([move item], s.home)) }
         }
@@ -304,13 +376,14 @@ fn State.scanned(mut s: State, mount: str, move tree: Node, move findings: Optio
     for path in s.forgotten {
         if !exists(path) && relative_to(path, mount) is .Some(rel) { let _ = fresh.remove(rel) }
     }
-    let grew = s.disks[i].partial && i == s.current
+    let grew = (s.disks[i].partial || s.disks[i].gentle) && i == s.current
     s.disks[i].tree = move fresh
     s.disks[i].measured = true
     s.disks[i].partial = false
     if findings.is_some() || at.is_some() { s.disks[i].searched = true }
     if at is .Some(when) {
         s.disks[i].scanning = false
+        s.disks[i].gentle = false
         s.disks[i].denied = denied
         s.disks[i].scanned = when
         // Se borró algo mientras se medía: lo recién guardado puede incluirlo todavía.
@@ -323,6 +396,9 @@ fn State.scanned(mut s: State, mount: str, move tree: Node, move findings: Optio
         s.forgotten.clear()
         for path in gone { s.forget(path) }
     }
+    s.recount()
+    // También trae qué apps son juegos.
+    if at.is_some() { s.list_apps() }
     if grew { s.regrow(true) }
     else if s.screen == Screen.Explore { let path = s.explore.path.clone(); s.navigate(path) } else { s.place() }
 }
@@ -352,6 +428,7 @@ fn State.partial(mut s: State, mount: str, move tree: Node, move findings: Optio
     let gone = s.forgotten.clone()
     for path in gone { if !exists(path) { s.forget(path) } }
     if i != s.current { return }
+    s.weigh()
     let complete = if s.node(s.explore.path) is .Some(n) { !n.partial } else { false }
     s.regrow(complete && !had_node)
 }
@@ -389,7 +466,9 @@ fn State.cleaned(mut s: State, move outcomes: Vec<Outcome>, freed: u64) needs { 
     let trashed: u64 = 0
     let app = ""
     let denied = false
+    let apps = false
     for o in outcomes {
+        if o.item.action is .App { .. } { apps = true }
         if o.error.is_some() && o.item.action is .App { .. } && !o.item.paths.is_empty() && exists(o.item.paths[0]) { denied = true }
         for path in o.item.paths {
             if exists(path) { continue }
@@ -407,6 +486,7 @@ fn State.cleaned(mut s: State, move outcomes: Vec<Outcome>, freed: u64) needs { 
         else { "Liberaste ${size(freed)}. Otros ${size(trashed)} esperan en la Papelera" }
     s.tell(text, move errors)
     s.apps_denied = denied && !std.os.windows()
+    if apps { s.list_apps() } else { s.recount() }
     s.refresh_capacity()
     if s.screen == Screen.Explore {
         let path = s.explore.path.clone()

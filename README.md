@@ -12,11 +12,13 @@ https://github.com/user-attachments/assets/78e4f4ea-6802-4785-a227-8c75671758a5
 
 ## Qué hace
 
-- **Mapa del disco** que se va llenando mientras analiza, con un color por carpeta.
 - **Desarrollo:** `node_modules`, `target`, `.next` y cachés de herramientas. Propone los proyectos que llevas tiempo sin tocar.
 - **Basura:** cachés de apps, registros, instaladores usados y la Papelera.
-- **Desinstalar apps** junto con los datos que dejan.
+- **Apps:** desinstala cualquiera junto con las cachés, los temporales y los datos que deja.
+- **Categorías:** cuánto ocupan tus vídeos, imágenes, juegos, documentos y demás, con buscador.
+- **Mapa del disco** que se va llenando mientras analiza, con un color por carpeta.
 - **Recursos:** qué programas usan más procesador y memoria.
+- **Siempre al día:** mientras está abierta vuelve a medir cada 30 minutos, despacio para que no se note.
 
 ![Limpieza de proyectos](docs/desarrollo.png)
 
