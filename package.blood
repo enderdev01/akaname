@@ -1,6 +1,6 @@
 Package {
     name: "akaname"
-    version: "0.1.1"
+    version: "0.1.2"
     entry: "akaname.main"
     windows: Windows { icon: "Akaname.ico", product: "Akaname", description: "Akaname: mira qué ocupa tu disco y límpialo sin riesgo", company: "Onilabs" }
     ffi: Ffi { symbols: ["objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "getattrlistbulk", "realpath", "statfs", "proc_listallpids", "proc_pidinfo", "proc_pid_rusage", "proc_pidpath", "getuid", "mach_timebase_info", "sysctlbyname", "setiopolicy_np", "setpriority", "NSString", "NSURL", "NSFileManager", "NSWorkspace", "NSRunningApplication", "NSProcessInfo", "processInfo", "beginActivityWithOptions:reason:", "retain", "stringWithUTF8String:", "getCString:maxLength:encoding:", "fileURLWithPath:", "path", "defaultManager", "trashItemAtURL:resultingItemURL:error:", "sharedWorkspace", "runningApplications", "URLForApplicationWithBundleIdentifier:", "accessibilityDisplayShouldReduceMotion", "count", "objectAtIndex:", "activationPolicy", "processIdentifier", "bundleURL", "localizedName", "runningApplicationWithProcessIdentifier:", "terminate", "akaname_guide_show", "akaname_guide_hide", "akaname_guide_state", "akaname_win_*"]
