@@ -44,12 +44,13 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
     let l = s.look
     v.stack("orilla", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill }) { mut v => v.col("lateral", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 16.0, top: 52.0, right: 16.0, bottom: 18.0 } }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(SIDEBAR - 1.0, 0.0, 1.0, s.h), fill: l.hairline })
+        // Por prioridad: primero lo que libera espacio, luego dónde mirar y al final lo que solo informa.
         nav(mut v, s, .Home, "house", "Inicio", 0)
-        nav(mut v, s, .Explore, "square.split.2x1", "Explorar", 0)
         nav(mut v, s, .Dev, "chevron.left.forwardslash.chevron.right", "Desarrollo", selected_bytes(s.findings.dev))
         nav(mut v, s, .Junk, "trash", "Basura", selected_bytes(s.findings.junk))
         nav(mut v, s, .Apps, "square.grid.2x2", "Apps", 0)
         nav(mut v, s, .Kinds, "chart.pie", "Categorías", 0)
+        nav(mut v, s, .Explore, "square.split.2x1", "Explorar", 0)
         nav(mut v, s, .Resources, "waveform.path.ecg", "Recursos", 0)
         v.spacer("aire", .Fill, .Fill)
         let d = s.disks[s.current]
@@ -193,9 +194,9 @@ fn sample_map(mut v: ui.View<Msg>, s: State, w: f32) {
 /// Las secciones de la barra lateral, con sus mismos iconos. Caben cuatro tarjetas: las parecidas van juntas.
 fn places(mut v: ui.View<Msg>, s: State, w: f32) {
     let l = s.look
-    fact(mut v, s, w, "square.split.2x1", l.text, "Explorar y Categorías", "Por carpetas, o por vídeos, imágenes, juegos y documentos.")
     fact(mut v, s, w, "chevron.left.forwardslash.chevron.right", l.text, "Desarrollo y Basura", "Lo que se vuelve a generar, cachés, registros y la Papelera.")
     fact(mut v, s, w, "square.grid.2x2", l.text, "Apps", "Desinstala una app junto con los datos que deja.")
+    fact(mut v, s, w, "square.split.2x1", l.text, "Categorías y Explorar", "Por vídeos, imágenes, juegos y documentos, o por carpetas.")
     fact(mut v, s, w, "waveform.path.ecg", l.text, "Recursos", "Qué apps usan más procesador y memoria ahora mismo.")
 }
 

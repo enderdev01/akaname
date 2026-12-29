@@ -109,10 +109,10 @@ test "se maneja con el ratón y con el teclado" {
         let sh = ui.FakeShell {}
         w.prefer(.Instant)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        // «Desarrollo» es la tercera fila de la barra lateral.
-        w.input_with(mut s, .Move { x: 60.0, y: 124.0 }, draw, take)
-        w.input_with(mut s, .Down { x: 60.0, y: 124.0 }, draw, take)
-        w.input_with(mut s, .Up { x: 60.0, y: 124.0 }, draw, take)
+        // «Desarrollo» es la segunda fila de la barra lateral.
+        w.input_with(mut s, .Move { x: 60.0, y: 90.0 }, draw, take)
+        w.input_with(mut s, .Down { x: 60.0, y: 90.0 }, draw, take)
+        w.input_with(mut s, .Up { x: 60.0, y: 90.0 }, draw, take)
         assert s.screen == Screen.Dev
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
         w.input_with(mut s, .Key { key: .Tab }, draw, take)
