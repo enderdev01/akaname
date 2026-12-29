@@ -7,7 +7,8 @@ if (-not (Get-Command clang -ErrorAction SilentlyContinue)) { $env:PATH = "$env:
 if (-not $SinPruebas) {
     $files = Get-ChildItem *.blood | Where-Object Name -ne 'package.blood' | ForEach-Object Name
     blood check @files; if ($LASTEXITCODE) { throw 'La revisión falló' }
-    blood test; if ($LASTEXITCODE) { throw 'Las pruebas fallaron' }
+    # La de borrar crea y quita 1500 archivos, y en la máquina de GitHub a veces pasa de los 30 s de fábrica.
+    blood test --timeout 120 --slowest 3; if ($LASTEXITCODE) { throw 'Las pruebas fallaron' }
 }
 $exe = "$PSScriptRoot\Akaname.exe"
 blood build akaname.main --release -o $exe; if ($LASTEXITCODE) { throw 'La compilación falló' }
