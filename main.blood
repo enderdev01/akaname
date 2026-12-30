@@ -22,9 +22,10 @@ pub fn main() fails { std.sys.IoError } {
         } else if args.len() >= 2 && args[0] == "--probar" {
             let home = slashes(std.sys.Fs.resolve(args[1])?)
             let shots: Option<str> = if args.len() >= 4 && args[2] == "--capturas" { .Some(args[3].clone()) } else { .None }
-            window(home, false, [Disk { name: if std.os.windows() { "Disco local (C:)" } else { "Macintosh HD" }, mount: home.clone(), total: 494000000000, free: 41700000000 }], true, shots, if args.len() == 5 && args[4] == "--minima" { (860.0, 560.0) } else { (1180.0, 780.0) })
+            window(home, false, [Disk { name: if std.os.windows() { "Disco local (C:)" } else { "Macintosh HD" }, mount: home.clone(), total: 494000000000, free: 41700000000 }], true, shots, if args.len() == 5 && args[4] == "--minima" { (860.0, 560.0) } else { (1180.0, 780.0) }, .None)
         } else {
-            window(personal(), true, disks(), has_full_access(), .None, (1180.0, 780.0))
+            let own = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "" }
+            window(personal(), true, disks(), has_full_access(), .None, (1180.0, 780.0), .Some(Feed.new(own, std.sys.Env.var("SystemRoot") ?? "C:\\Windows")))
         }
     }
 }

@@ -25,6 +25,7 @@ pub shareable extern service Win {
     fn empty(letter: u32) -> i32 = "akaname_win_empty";
     fn uninstall(id: [u8]) -> i32 = "akaname_win_uninstall";
     fn quit(pid: i32) -> i32 = "akaname_win_quit";
+    fn genuine(file: [u8], version: [u8], seal: [u8]) -> i32 = "akaname_win_genuine";
 }
 
 /// Una ruta de Windows como se usa aquí dentro. En macOS queda igual.

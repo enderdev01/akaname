@@ -1,0 +1,212 @@
+namespace akaname
+
+// Actualizar, siempre con versiones falsas en carpetas temporales y sin salir a internet.
+
+/// Una dirección de `curl` para un archivo de aquí.
+fn local(path: str) -> str { if std.os.windows() { "file:///$path" } else { "file://$path" } }
+
+fn fake_feed(root: str) -> Feed needs { std.sys.Env } {
+    let feed = Feed.new("", std.sys.Env.var("SystemRoot") ?? "C:\\Windows")
+    feed.list = local("$root/web/lista.json")
+    feed.files = local("$root/web")
+    feed.proto = "=file"
+    feed.app = if std.os.windows() { "$root/apps/Akaname.exe" } else { "$root/apps/Akaname.app" }
+    feed.seal = "identifier \"dev.prueba.akaname\""
+    feed
+}
+
+fn write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+}
+
+/// Una app mínima: un guion firmado sin certificado, con su versión.
+fn fake_app(at: str, id: str, version: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    write_text("$at/Contents/Info.plist", "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>$id</string><key>CFBundleExecutable</key><string>Akaname</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>$version</string></dict></plist>")?
+    write_text("$at/Contents/MacOS/Akaname", "#!/bin/sh\nexit 0\n")?
+    let _ = run("/bin/chmod", ["+x", "$at/Contents/MacOS/Akaname"])
+    let _ = run("/usr/bin/codesign", ["--force", "--sign", "-", at.clone()])
+}
+
+/// La deja en la web de mentira como si fuera la versión `version`.
+fn publish(root: str, id: str, inside: str, version: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    fake_app("$root/obra/Akaname.app", id, inside)?
+    std.sys.Fs.make_dir_all("$root/web/v$version")?
+    let _ = run("/usr/bin/ditto", ["-c", "-k", "--keepParent", "$root/obra/Akaname.app", "$root/web/v$version/${package_name(version)}"])
+    std.sys.Fs.remove_tree("$root/obra")?
+}
+
+fn version_of(app: str) -> str needs { std.sys.Process } { (run("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", "$app/Contents/Info.plist"]) ?? "").trim().clone() }
+
+test "la versión de la app es la del paquete" {
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("package.blood")?.contains("version: \"$VERSION\"") }
+}
+
+fn entry(version: str, name: str, draft: bool) -> str { "{\"tag_name\":\"v$version\",\"draft\":$draft,\"prerelease\":true,\"otro\":[1,{}],\"assets\":[{\"name\":\"AVISOS.txt\",\"size\":3},{\"name\":\"$name\",\"size\":77}]}" }
+
+test "solo cuenta una versión mayor, bien escrita y con archivo para este sistema" {
+    assert newer("0.1.10", "0.1.9") && newer("0.2.0", "0.1.9") && newer("1.0.0", "0.9.9")
+    assert !newer("0.1.2", "0.1.2") && !newer("0.1.1", "0.1.2")
+    for bad in ["", "1.2", "1.2.3.4", "1.2.x", "1.2.3-beta", "../1.2.3", "1..3", "9999999.0.0"] { assert numbers(bad).is_none() }
+    let list = "[${entry("0.3.0", "otra-cosa.zip", false)},${entry("0.2.0", package_name("0.2.0"), false)},${entry("0.2.1", package_name("0.2.1"), false)},${entry("0.9.0", package_name("0.9.0"), true)}]"
+    let .Some(o) = best(std.bytes.of_str(list), "0.1.2")? else { assert false; return }
+    std.r#test.assert_eq("la mayor", o.version, "0.2.1")
+    std.r#test.assert_eq("su peso", o.size, 77)
+    assert best(std.bytes.of_str(list), "0.2.1")?.is_none() && best(std.bytes.of_str("[]"), "0.1.2")?.is_none()
+}
+
+test "no se actualiza abierta desde el dmg ni desde donde macOS la aísla" {
+    if std.os.windows() { return }
+    std.r#test.assert_eq("normal", replaceable("/Applications/Akaname.app/Contents/MacOS/Akaname"), "/Applications/Akaname.app")
+    for own in ["/Volumes/Akaname/Akaname.app/Contents/MacOS/Akaname", "/private/var/folders/x/AppTranslocation/1/d/Akaname.app/Contents/MacOS/Akaname", "/usr/local/bin/akaname", ""] { std.r#test.assert_eq("no: $own", replaceable(own), "") }
+}
+
+test "descarga, comprueba y cambia la app; lo falso o a medias no la toca" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let feed = fake_feed(root)
+        fake_app(feed.app, "dev.prueba.akaname", "0.1.2")?
+        let p = Progress.new()
+        // Lista de verdad, por el mismo camino que en la app.
+        write_text("$root/web/lista.json", "[{\"tag_name\":\"v9.0.0\",\"assets\":[{\"name\":\"${package_name("9.0.0")}\",\"size\":900}]}]")?
+        let .Some(offer) = look(feed, "$root/datos/versiones.json", p) else { assert false; return }
+        std.r#test.assert_eq("oferta", offer.version, "9.0.0")
+        assert !exists("$root/datos/versiones.json")
+
+        // Sin archivo que bajar.
+        assert fetch(feed, offer, p) { _s => () }.is_some()
+        // De otra persona.
+        publish(root, "dev.impostor", "9.0.0", "9.0.0")?
+        assert (fetch(feed, offer, p) { _s => () } ?? "").contains("firma")
+        // Una vieja con otro nombre.
+        publish(root, "dev.prueba.akaname", "0.1.0", "9.0.0")?
+        assert (fetch(feed, offer, p) { _s => () } ?? "").contains("firma")
+        // A medias.
+        std.sys.Fs.write_atomic("$root/web/v9.0.0/${package_name("9.0.0")}", Vec.filled(500, 7u8))?
+        assert fetch(feed, offer, p) { _s => () }.is_some()
+        std.r#test.assert_eq("intacta", version_of(feed.app), "0.1.2")
+
+        // La buena.
+        publish(root, "dev.prueba.akaname", "9.0.0", "9.0.0")?
+        let last: f32 = 0.0
+        std.r#test.assert_eq("baja", fetch(feed, offer, p) { share => { assert share >= last; last = share } } ?? "", "")
+        std.r#test.assert_eq("llena", last, 1.0)
+        std.r#test.assert_eq("aún no", version_of(feed.app), "0.1.2")
+        // Si alguien la toca entre medias, se descarta.
+        write_text("${fresh(feed)}/Contents/MacOS/Akaname", "#!/bin/sh\necho otra\n")?
+        assert install(feed, offer).is_some()
+        std.r#test.assert_eq("sigue", version_of(feed.app), "0.1.2")
+        assert fetch(feed, offer, p) { _s => () }.is_none()
+        std.r#test.assert_eq("cambia", install(feed, offer) ?? "", "")
+        std.r#test.assert_eq("nueva", version_of(feed.app), "9.0.0")
+        sweep(feed)
+        assert !exists(stage(feed)) && exists(feed.app)
+    }
+}
+
+test "si la nueva no llega a su sitio, vuelve la que estaba" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = slashes(std.sys.Fs.resolve(dir.path())?)
+        write_text("$root/app", "vieja")?
+        assert !swap("$root/app", "$root/no-existe", "$root/aparte")
+        std.r#test.assert_eq("sigue", std.sys.Fs.read_text("$root/app")?, "vieja")
+        write_text("$root/nueva", "nueva")?
+        assert swap("$root/app", "$root/nueva", "$root/aparte")
+        std.r#test.assert_eq("cambia", std.sys.Fs.read_text("$root/app")?, "nueva")
+    }
+}
+
+/// Firma, hecha con la clave de verdad, de un archivo de texto que dice «archivo de prueba», como versión 9.8.7.
+const SEAL: str = "60a4a74f25d082580404216eae5a1682811ec52eaa0a252ed19ba5595a7cf11442f4fff98ce7bdd56df3fa40bb3cdf22d683df0a4c3a2ae9d061017760fb012807d8629fe8ce7533b189f04205c2b23865eb6d84407f99dce3ce86be1ce38c2b139e5421fc8177f9731beb028b8a3164443ec1e82ccba425de97ae09d7dcb8afad5a9502c2165ad3b4be30ab999e3e05c07167d8831f1e9a9b1059f75abc1cc248d71a47a28bf91110e3a387e855a7d429616be25f7002518374541ccb71eb2a46facd18831c224abae5602a2e5347fda9f55f2363e6ffe9cacf1eb3c538fa5f1c62a96f96e9d60ec37fbbf000dcfe98b299bc3f5b5e91ee3b0275490b5df21f581a97242b5cc45dbc6bb7648c35842e3489e1ef5f46ab572a5c50d236d80922c4452111798da6dd0762dc015a6c8b754d78267ae3bebc56f512d53b6969a9c8b39e409296635950d6669469b79ec0999ac9fc7ca80328294e3ee7359dce783f60cd9ba6d71497cdbf6f85701ed0460fc7363479806e12ae91e48d248e6c0214"
+
+fn digit(b: u8) -> u8 { if b < 58u8 { b - 48u8 } else { b - 87u8 } }
+
+fn unhex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() / 2 { out.push(digit(text.byte(i * 2)) * 16u8 + digit(text.byte(i * 2 + 1))) }
+    out
+}
+
+test "en Windows descarga, comprueba la firma y cambia el programa" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = slashes(std.sys.Fs.resolve(dir.path())?)
+        let feed = fake_feed(root)
+        let p = Progress.new()
+        write_text(feed.app, "vieja")?
+        for version in ["9.8.7", "9.9.9"] {
+            write_text("$root/web/v$version/${package_name(version)}", "archivo de prueba")?
+            std.sys.Fs.write_atomic("$root/web/v$version/${package_name(version)}.firma", unhex(SEAL))?
+        }
+        // La firma vale para la 9.8.7: presentada como otra versión, no.
+        assert (fetch(feed, Offer { version: "9.9.9", size: 17 }, p) { _s => () } ?? "").contains("firma")
+        let offer = Offer { version: "9.8.7", size: 17 }
+        std.r#test.assert_eq("baja", fetch(feed, offer, p) { _s => () } ?? "", "")
+        write_text(fresh(feed), "archivo cambiado!")?
+        assert install(feed, offer).is_some()
+        std.r#test.assert_eq("sigue", std.sys.Fs.read_text(feed.app)?, "vieja")
+        assert fetch(feed, offer, p) { _s => () }.is_none()
+        std.r#test.assert_eq("cambia", install(feed, offer) ?? "", "")
+        std.r#test.assert_eq("nueva", std.sys.Fs.read_text(feed.app)?, "archivo de prueba")
+    }
+}
+
+fn just_opened(home: str) -> State needs { std.sys.Fs, std.sys.Clock, std.sys.Env, Mac, Win } {
+    let s = app(home)
+    s.jobs.clear()
+    s.feed = .Some(fake_feed(home))
+    s.opening = true
+    s
+}
+
+test "al abrir se actualiza sola; con la app en uso solo avisa, y nunca a mitad de una limpieza" {
+    provide { std.sys.Host, std.os.Libc, Mac, Win, AppKit, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = slashes(std.sys.Fs.resolve(dir.path())?)
+        let offer = Offer { version: "9.0.0", size: 10 }
+        // Recién abierta: descarga, instala y cierra sin preguntar.
+        let s = just_opened(home)
+        s.apply(.Tick)
+        s.receive(.Offered { offer: .Some(offer.clone()) })
+        assert s.auto && s.renewal == Renewal.Loading
+        s.receive(.Fetched { problem: .None })
+        assert s.renewal == Renewal.Leaving && !s.leave
+        s.receive(.Installed { problem: .None, opens: true })
+        assert s.leave
+        // Ya en uso: espera al botón.
+        let used = just_opened(home)
+        used.apply(.Show { screen: .Dev })
+        used.receive(.Offered { offer: .Some(offer.clone()) })
+        assert !used.auto && used.renewal == Renewal.Found
+        used.apply(.Renew)
+        assert used.renewal == Renewal.Loading
+        used.receive(.Fetched { problem: .None })
+        assert used.renewal == Renewal.Ready
+        used.work = .Some(Work { done: 0, total: 1, title: "" })
+        used.apply(.Renew)
+        assert used.renewal == Renewal.Ready
+        used.work = .None
+        used.apply(.Renew)
+        assert used.renewal == Renewal.Leaving
+        // Si falla al abrir, deja usar la app y la próxima vez no lo intenta sola.
+        let bad = just_opened(home)
+        bad.receive(.Offered { offer: .Some(offer.clone()) })
+        bad.receive(.Fetched { problem: .Some("No se pudo descargar") })
+        assert !bad.auto && bad.renewal == Renewal.Failed && bad.notice.is_some()
+        let again = just_opened(home)
+        again.receive(.Offered { offer: .Some(offer.clone()) })
+        assert !again.auto && again.renewal == Renewal.Found
+        // Sin versión nueva no cambia nada.
+        let none = just_opened(home)
+        none.receive(.Offered { offer: .None })
+        assert !none.auto && none.renewal == Renewal.None
+    }
+}

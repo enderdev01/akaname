@@ -3,13 +3,16 @@ namespace akaname
 // La ventana: reparte los mensajes, lanza lo lento en otros hilos y recoge lo que terminó.
 
 
-fn window(home: str, real: bool, move disks: Vec<Disk>, full_access: bool, shots: Option<str>, size: (f32, f32))
+fn window(home: str, real: bool, move disks: Vec<Disk>, full_access: bool, shots: Option<str>, size: (f32, f32), move feed: Option<Feed>)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, Mac, Win, AppKit, Guide, std.tasks.Tasks, ui.WindowHost } {
     let s = State.new(home, real, move disks, full_access, system_look())
     s.cores = std.num.max(std.tasks.Tasks.width(), 1)
     s.still = !real || reduced_motion()
     s.born = std.sys.Clock.now()
     s.step_at = s.born
+    s.feed = feed
+    s.opening = true
+    s.look_for_update()
     let motion: ui.MotionPref = if reduced_motion() { .Reduced } else { .Full }
     let progress = Progress.new()
     let stop = std.sync.Atomic.new(false)
@@ -67,6 +70,7 @@ fn window(home: str, real: bool, move disks: Vec<Disk>, full_access: bool, shots
                 }
                 r.wake_now()
             }
+            if s.leave { r.request_quit() }
             if shots is .Some(folder) { capture(mut r, mut s, folder, mut steps) }
         }
         progress.cancel.store(true, .Relaxed)
@@ -115,7 +119,7 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref
     if s.waiting > 0 || !s.jobs.is_empty() { sh.every("correo", std.time.millis(if s.disks[s.current].gentle && s.waiting <= 1 { 1000 } else if s.disks[s.current].scanning && s.screen != Screen.Explore { 120 } else { 30 }), .Wake) }
     if s.screen == Screen.Resources { sh.every("medir", std.time.millis(s.measure_ms().to_i64()), .Measure) }
     if s.granting.is_some() { sh.every("permiso", std.time.millis(400), .Watch) }
-    if s.welcome && !s.still { sh.every("vida", std.time.millis(16), .Watch) }
+    if (s.welcome || s.auto) && !s.still { sh.every("vida", std.time.millis(16), .Watch) }
     sh.every("minuto", std.time.millis(60000), .Tick)
 }
 
@@ -149,7 +153,7 @@ fn capture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, folder: str, mu
     step = step + 1
     // Cada pantalla tiene doce vueltas para asentarse antes de la foto.
     if step % 12 != 0 { r.invalidate_all(); r.wake_now(); return }
-    let names: [str; 21] = ["1-inicio", "2-explorar", "3-menu", "4-confirmar", "5-desarrollo", "6-basura", "7-recursos", "8-inicio-claro", "9-explorar-claro", "10-desarrollo-claro", "11-bienvenida", "12-mapa", "13-secciones", "14-borrar", "15-permiso", "16-desinstalar", "17-pista-clic", "18-pista-opciones", "19-pista-menu", "20-apps", "21-categorias"]
+    let names: [str; 25] = ["1-inicio", "2-explorar", "3-menu", "4-confirmar", "5-desarrollo", "6-basura", "7-recursos", "8-inicio-claro", "9-explorar-claro", "10-desarrollo-claro", "11-bienvenida", "12-mapa", "13-secciones", "14-borrar", "15-permiso", "16-desinstalar", "17-pista-clic", "18-pista-opciones", "19-pista-menu", "20-apps", "21-categorias", "22-hay-version", "23-descargando", "24-reiniciar", "25-al-abrir"]
     let shot = step / 12 - 1
     if shot >= names.len { r.request_quit(); return }
     let file = "$folder/${names[shot]}.png"
@@ -178,6 +182,10 @@ fn capture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, folder: str, mu
         17 => s.apply(.RowMenu { index: 0, x: 420.0, y: 90.0 })
         18 => { s.apply(.CloseMenu); s.apply(.EndTips); s.apply(.Show { screen: .Apps }) }
         19 => s.apply(.Show { screen: .Kinds })
+        20 => { s.apply(.Show { screen: .Home }); s.offer = .Some(Offer { version: "9.0.0", size: 1 }); s.renewal = .Found }
+        21 => { s.renewal = .Loading; s.loaded = 0.6 }
+        22 => { s.renewal = .Ready }
+        23 => { s.renewal = .Loading; s.auto = true }
         _ => { s.welcome = false; s.apply(.Show { screen: .Home }); s.apply(.Uninstall { path: "${s.home}/Applications/Ejemplo.app" }) }
     }
     r.invalidate_all()

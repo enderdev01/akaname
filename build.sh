@@ -30,8 +30,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-# macOS ata los permisos a la firma. Con la temporal, cada compilación los pierde; con un certificado propio, duran.
-signer=$(security find-identity -v -p codesigning | awk '/Apple Development|Developer ID Application/{print $2; exit}')
+# macOS ata los permisos a la firma, y la app solo acepta actualizaciones con la de Akaname: la huella es la de `renew.blood`.
+# Sin ese certificado vale otro, o ninguno: funciona, pero no sirve para repartir.
+seal=$(awk -F'H\\\\"' '/certificate leaf = H/{print substr($2, 1, 40); exit}' renew.blood)
+signer=$(security find-identity -p codesigning | awk -v seal="$seal" '$2 == seal {print $2; exit}')
+[ -n "$signer" ] || signer=$(security find-identity -v -p codesigning | awk '/Apple Development|Developer ID Application/{print $2; exit}')
 [ -n "$signer" ] || echo "Sin certificado: macOS volverá a pedir los permisos en cada compilación." >&2
 codesign --force --sign "${signer:--}" "$app"
 echo "$PWD/$app"

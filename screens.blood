@@ -13,7 +13,7 @@ const MAX_ROWS: u64 = 400
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let bg = v.style(ui.Style { bg: .Some(s.look.surface) })
     v.stack("app", ui.Box { style: bg, ..fixed(s.w, s.h) }) { mut v =>
-        if s.welcome { welcome(mut v, s) } else { v.row("todo", ui.Box { h: .Fill }) { mut v =>
+        if s.auto { renewing(mut v, s) } else if s.welcome { welcome(mut v, s) } else { v.row("todo", ui.Box { h: .Fill }) { mut v =>
             sidebar(mut v, s)
             v.col("derecha", ui.Box { h: .Fill }) { mut v =>
                 v.col("pantalla", ui.Box { h: .Fill, pad: ui.Insets { left: 20.0, top: top_pad(), right: 20.0, bottom: 18.0 } }) { mut v =>
@@ -27,6 +27,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 status(mut v, s)
             }
         } }
+        if s.auto { return }
         if s.menu is .Some(m) { menu(mut v, s, m) }
         else if s.ask.is_none() && s.tip == 0 { tooltip(mut v, s) }
         if s.tip > 0 && s.ask.is_none() && !s.welcome { tip(mut v, s) }
@@ -53,6 +54,7 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
         nav(mut v, s, .Explore, "square.split.2x1", "Explorar", 0)
         nav(mut v, s, .Resources, "waveform.path.ecg", "Recursos", 0)
         v.spacer("aire", .Fill, .Fill)
+        update_block(mut v, s)
         let d = s.disks[s.current]
         if d.scanning {
             // La única barra del análisis: porcentaje de verdad y cuánto queda.
@@ -82,6 +84,59 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
 }
 
 const NAV: f32 = SIDEBAR - 32.0
+
+/// Hay versión nueva: el botón, la barra y el reinicio ocupan el mismo sitio, para que nada salte.
+fn update_block(mut v: ui.View<Msg>, s: State) {
+    let .Some(offer) = s.offer else { return }
+    if s.renewal == Renewal.None { return }
+    let l = s.look
+    let busy = s.renewal == Renewal.Loading || s.renewal == Renewal.Checking || s.renewal == Renewal.Leaving
+    let caption = match s.renewal {
+        .Loading | .Checking | .Leaving => renewal_step(s)
+        .Ready => if s.work.is_some() { "Lista cuando acabe la limpieza" } else { "La ${offer.version} está lista" }
+        .Failed => "No se pudo actualizar"
+        _ => "Hay una versión nueva"
+    }
+    v.stack("novedad", fixed(NAV, 20.0)) { mut v =>
+        v.describe_live_polite()
+        write(mut v, caption, 2.0, 0.0, NAV - if s.renewal == Renewal.Loading { 48.0 } else { 4.0 }, 12.0, MEDIUM, if s.renewal == Renewal.Failed { l.warning } else { l.text }, LEFT)
+        if s.renewal == Renewal.Loading { write(mut v, "${(s.loaded * 100.0).to_u64()} %", NAV - 2.0, 0.0, 46.0, 12.0, MONO, l.text, RIGHT) }
+    }
+    if busy { v.col("marcha", ui.Box { justify: .Center, ..fixed(NAV, 32.0) }) { mut v => meter(mut v, s, "descarga", NAV, 20.0, s.loaded, s.loaded) } }
+    else {
+        let label = match s.renewal { .Ready => "Reiniciar para terminar", .Failed => "Reintentar", _ => "Actualizar a ${offer.version}" }
+        wide_button(mut v, s, "actualizar", label, NAV, s.renewal != Renewal.Ready || s.work.is_none(), .Renew)
+    }
+    gap_h(mut v, "tras novedad", 14.0)
+}
+
+fn renewal_step(s: State) -> str { match s.renewal { .Loading => "Descargando", .Checking => "Comprobando", _ => "Reiniciando" } }
+
+/// Al abrir con una versión nueva esperando: se actualiza antes de empezar, a la vista.
+fn renewing(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    let w: f32 = 460.0
+    let version = if s.offer is .Some(o) { o.version.clone() } else { "" }
+    let title = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(26.0, SEMIBOLD) }, color: .Some(l.text) })
+    let body = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(13.5, REGULAR) }, color: .Some(l.muted) })
+    v.col("actualizando", ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h }, align: .Center, justify: .Center }) { mut v =>
+        v.stack("akaname", fixed(w, 190.0)) { mut v => creature(mut v, s, w, since(v.now_ns, s.born, s.still), false) }
+        v.decorative()
+        gap_h(mut v, "a", 14.0)
+        v.text("titulo", "Actualizando a la $version", title)
+        gap_h(mut v, "b", 8.0)
+        centered(mut v, "cuento", "$NAME se vuelve a abrir sola al terminar.", 420.0, 13.5, body)
+        gap_h(mut v, "c", 26.0)
+        meter(mut v, s, "descarga", 320.0, 20.0, s.loaded, s.loaded)
+        v.stack("paso", fixed(320.0, 20.0)) { mut v =>
+            v.describe_live_polite()
+            write(mut v, renewal_step(s), 3.0, 0.0, 200.0, 12.0, MEDIUM, l.text, LEFT)
+            if s.renewal == Renewal.Loading { write(mut v, "${(s.loaded * 100.0).to_u64()} %", 317.0, 0.0, 60.0, 12.0, MONO, l.text, RIGHT) }
+        }
+        gap_h(mut v, "d", 22.0)
+        button(mut v, s, "luego", "Seguir sin esperar", false, s.renewal != Renewal.Leaving, .RenewLater)
+    }
+}
 
 /// Lo que falta, redondeado: una cuenta exacta que salta no ayuda.
 fn time_left(s: State) -> str {
@@ -125,8 +180,8 @@ fn welcome(mut v: ui.View<Msg>, s: State) {
         1 => ("Mira en qué se va el espacio", "Cada color es una carpeta y cada cuadro, lo que pesa. Haz clic para entrar y clic derecho para ver qué puedes hacer.")
         2 => ("Dónde mirar", "Todo está en la barra lateral. Desarrollo y Basura ya traen marcado lo que conviene quitar.")
         3 => ("Nada se borra sin preguntarte", "Antes de aceptar ves la lista y cuánto pesa. Vaciar la Papelera tampoco se puede deshacer.")
-        _ => if s.full_access { ("Todo listo", "$NAME ya puede ver tu disco. Funciona sin internet: nada sale de tu $device.") }
-            else { ("Solo falta un permiso", "Sin él, macOS le esconde parte de tu disco. Funciona sin internet: nada sale de tu $device.") }
+        _ => if s.full_access { ("Todo listo", "$NAME ya puede ver tu disco. Solo se conecta para buscar versiones nuevas: nada de tu disco sale de tu $device.") }
+            else { ("Solo falta un permiso", "Sin él, macOS le esconde parte de tu disco. Solo se conecta para buscar versiones nuevas: nada de tu disco sale de tu $device.") }
     }
     v.col("bienvenida", ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h }, align: .Center, justify: .Center }) { mut v =>
         // Todos los pasos miden lo mismo: los botones no se mueven al avanzar.

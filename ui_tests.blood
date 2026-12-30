@@ -70,6 +70,18 @@ test "cada pantalla cabe y se lee en la ventana normal y en la mínima" {
                     tap(mut s, .Show { screen })
                     all.append_move(flaws(s, "${screen}"))
                 }
+                s.offer = .Some(Offer { version: "10.20.30", size: 1 })
+                s.loaded = 0.6
+                for renewal in [Renewal.Found, Renewal.Loading, Renewal.Checking, Renewal.Ready, Renewal.Leaving, Renewal.Failed] {
+                    s.renewal = renewal
+                    all.append_move(flaws(s, "novedad ${renewal}"))
+                }
+                s.auto = true
+                s.still = true
+                for renewal in [Renewal.Loading, Renewal.Leaving] { s.renewal = renewal; all.append_move(flaws(s, "actualizando ${renewal}")) }
+                s.auto = false
+                s.still = false
+                s.renewal = .None
                 tap(mut s, .Show { screen: .Dev })
                 s.apply(.AskSelected { dev: true })
                 all.append_move(flaws(s, "pregunta"))

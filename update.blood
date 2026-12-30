@@ -5,7 +5,10 @@ namespace akaname
 pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, Mac, Win } {
     // La tercera acompaña al menú: se va con él.
     if s.tip == 3 && s.menu.is_none() { s.tip = 0 }
+    if s.opening && by_hand(msg) { s.opening = false }
     match move msg {
+        .Renew => { s.renew(); return }
+        .RenewLater => { s.auto = false; return }
         .Show { screen } => {
             if screen == Screen.Explore { let path = s.explore.path.clone(); s.navigate(path) }
             else {
@@ -93,6 +96,7 @@ pub fn State.apply(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Cloc
         .Wake => return
         .Watch => return
         .Tick => {
+            if s.now >= s.looked + LOOK_SECONDS { s.look_for_update() }
             if !s.due() { return }
             // Un disco pudo desconectarse: medirlo ahora lo dejaría vacío.
             s.refresh_disks()
@@ -364,6 +368,14 @@ pub fn State.receive(mut s: State, move event: Event) needs { std.sys.Fs, std.sy
             s.ram = ram
             s.swap = swap
             s.measuring = false
+        }
+        .Offered { offer } => s.offered(offer)
+        .Fetching { share } => { s.loaded = share; if share >= 1.0 { s.renewal = .Checking } }
+        .Fetched { problem } => s.fetched(problem)
+        .Installed { problem, opens } => {
+            if problem is .Some(why) { s.renew_failed(why) }
+            else if opens { s.leave = true }
+            else { s.renewal = .None; s.auto = false; s.tell("La nueva versión ya está en su sitio. Cierra $NAME y vuelve a abrirla", []) }
         }
     }
 }
