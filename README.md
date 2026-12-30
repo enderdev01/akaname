@@ -19,6 +19,7 @@ https://github.com/user-attachments/assets/78e4f4ea-6802-4785-a227-8c75671758a5
 - **Mapa del disco** que se va llenando mientras analiza, con un color por carpeta.
 - **Recursos:** qué programas usan más procesador y memoria.
 - **Siempre al día:** mientras está abierta vuelve a medir cada 30 minutos, despacio para que no se note.
+- **Actualizaciones:** avisa con un botón cuando hay una versión nueva, comprueba su firma y se cambia sola. Si la hay al abrir, se actualiza antes de empezar.
 
 ![Limpieza de proyectos](docs/desarrollo.png)
 
@@ -28,7 +29,7 @@ https://github.com/user-attachments/assets/78e4f4ea-6802-4785-a227-8c75671758a5
 - **Lo que se vuelve a generar** (dependencias, compilaciones, cachés) se borra para siempre.
 - **Apps, instaladores y lo que elijas en el mapa** van a la Papelera, y puedes recuperarlos hasta que la vacíes.
 - Si algo cambió después de preguntarte, o la app está abierta, no lo toca.
-- No se conecta a internet: nada sale de tu equipo.
+- Solo se conecta a GitHub para buscar versiones nuevas y descargarlas. No envía nada de tu disco ni de ti; GitHub ve tu dirección IP, como en cualquier descarga.
 
 Es una versión temprana y se ofrece sin garantías. Ten una copia de seguridad de lo importante.
 
@@ -69,7 +70,7 @@ Está escrita en [Blood](https://github.com/anomalyco/blood) 0.0.25.
 ```sh
 ./check.sh     # revisa el código y pasa las pruebas
 ./build.sh     # deja la app en build/Akaname.app
-./release.sh   # arma el .dmg
+./release.sh   # arma y firma lo que se publica
 ```
 
 En Windows: `.\windows\compilar.ps1`. Los detalles están en [WINDOWS.md](WINDOWS.md).

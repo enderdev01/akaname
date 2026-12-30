@@ -18,7 +18,9 @@ if (Get-Process Akaname -ErrorAction SilentlyContinue | Where-Object Path -eq "$
 
 if ($Quitar) {
     # Solo lo que puso este instalador y lo que guarda la app, por su nombre. Una carpeta con algo más se queda.
-    foreach ($f in "$Destino\Akaname.exe", "$Destino\instalar.ps1", $link, "$Datos\disco.bin", "$Datos\bienvenida") { if (Test-Path -LiteralPath $f -PathType Leaf) { Remove-Item -LiteralPath $f -Force } }
+    foreach ($f in "$Destino\Akaname.exe", "$Destino\instalar.ps1", $link, "$Datos\disco.bin", "$Datos\bienvenida", "$Datos\actualizacion-fallida", "$Datos\versiones.json") { if (Test-Path -LiteralPath $f -PathType Leaf) { Remove-Item -LiteralPath $f -Force } }
+    # La carpeta de trabajo de las actualizaciones, con la versión anterior dentro.
+    if (Test-Path -LiteralPath "$Destino\.akaname-actualizacion") { Remove-Item -LiteralPath "$Destino\.akaname-actualizacion" -Recurse -Force }
     foreach ($d in $Destino, $Datos) { if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force)) { Remove-Item -LiteralPath $d } }
     if (-not $SinRegistro -and (Test-Path $key)) { Remove-Item $key }
     'Akaname ya no está instalado.'

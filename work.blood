@@ -79,6 +79,17 @@ pub fn run_job(move job: Job, p: Progress, stop: std.sync.Atomic<bool>, emit: |m
         .OpenUrl { url } => { let _ = run("/usr/bin/open", [url]) }
         .Quit { pid } => { let _ = quit_app(pid) }
         .StopCleaning => stop.store(true, .Relaxed)
+        .Look { feed, saved } => { sweep(feed); emit(.Offered { offer: look(feed, saved, p) }) }
+        .Fetch { feed, offer } => {
+            let problem = fetch(feed, offer, p) { share => emit(.Fetching { share }) }
+            emit(.Fetched { problem })
+        }
+        .Install { feed, offer } => {
+            let problem = install(feed, offer)
+            let opens = problem.is_none() && reopen(feed)
+            emit(.Installed { problem, opens })
+        }
+        .Browse { feed } => browse(feed)
     }
 }
 

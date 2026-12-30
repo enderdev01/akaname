@@ -75,9 +75,16 @@ pub fn card_style(mut v: ui.View<Msg>, s: State, clickable: bool, clip: bool) ->
 
 /// Botón de 32 puntos. `main` es la única acción principal de una pantalla.
 pub fn button(mut v: ui.View<Msg>, s: State, key: str, label: str, main: bool, enabled: bool, move msg: Msg) {
+    let w = v.measure_text(label, font(13.0, ui.FACE_MEDIUM)) + 30.0
+    sized_button(mut v, s, key, label, w, main, enabled, move msg)
+}
+
+/// Botón principal que llena el ancho que se le da.
+pub fn wide_button(mut v: ui.View<Msg>, s: State, key: str, label: str, w: f32, enabled: bool, move msg: Msg) { sized_button(mut v, s, key, label, w, true, enabled, move msg) }
+
+fn sized_button(mut v: ui.View<Msg>, s: State, key: str, label: str, w: f32, main: bool, enabled: bool, move msg: Msg) {
     let l = s.look
     let (fill, ink) = if main { (l.action, l.on_action) } else { (l.card, l.text) }
-    let w = v.measure_text(label, font(13.0, ui.FACE_MEDIUM)) + 30.0
     let style = v.style(ui.Style {
         radius: 9.0, bg: .Some(fill),
         hover_bg: if enabled { .Some(over(fill, ink, if main { 0.1 } else { 0.06 })) } else { .None },

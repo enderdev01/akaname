@@ -9,7 +9,7 @@ Escrita para quien lleve el port (persona o Claude) en el PC. La versión de mac
 3. Todo lo que destruye algo pasa por `clean.blood`, tras una pregunta que lista rutas y pesos (`question` en `update.blood`).
 4. `seal` guarda la identidad de cada ruta al preguntar y `clean` la compara antes de borrar. Si no coincide o falta, no borra.
 5. Lo desconocido no se toca: se permite por lista, no se prohíbe por lista.
-6. Textos y comentarios en español; nombres en inglés. Sin red.
+6. Textos y comentarios en español; nombres en inglés. Sin red, salvo las actualizaciones de `renew.blood`.
 7. Tras cada cambio: `blood check` y `blood test`.
 
 ## Estado
