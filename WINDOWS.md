@@ -93,7 +93,7 @@ Guía oficial: https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-boot
 1. **Ver:** ventana, bienvenida sin permisos, análisis, mapa y Explorar. Sin borrar. Comparar totales con el Explorador de Windows.
 2. **Limpiar:** `node_modules`, `target` y demás artefactos, cachés conocidas y Papelera, con pruebas.
 3. **Desinstalar y Recursos.**
-4. **Entregar:** `Akaname-<versión>-windows-x64.exe` con icono (`windows: Windows { icon: ... }`, a partir del mismo dibujo) y su `.sha256`. Sin firmar, como la de Mac: el README debe explicar el aviso de SmartScreen. Se publica en el mismo release que el `.dmg` (`release.sh`), y solo si la fase 2 tiene sus pruebas de borrado pasando.
+4. **Entregar:** `Akaname-<versión>-windows-x64.exe` con icono (`windows: Windows { icon: ... }`, a partir del mismo dibujo). Sin firmar, como la de Mac: el README debe explicar el aviso de SmartScreen. Se publica en el mismo release que el `.dmg` (`release.sh`), y solo si la fase 2 tiene sus pruebas de borrado pasando.
 
 ## Detalles de Blood que ya costaron tiempo
 
