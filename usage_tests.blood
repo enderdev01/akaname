@@ -55,3 +55,7 @@ test "la memoria se cuenta de 1024 en 1024" {
     std.r#test.assert_eq("equipo", memory_size(34359738368), "32.0 GB")
     std.r#test.assert_eq("app", memory_size(1572864), "1.5 MB")
 }
+
+test "la CPU de cada app va sobre todos los núcleos, igual que la tarjeta" {
+    assert of_all(400.0, 10) == 40.0 && of_all(1000.0, 10) == 100.0 && of_all(50.0, 0) == 50.0
+}

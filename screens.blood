@@ -878,7 +878,7 @@ fn resources(mut v: ui.View<Msg>, s: State) {
     let w = s.content_w()
     v.stack("cabecera", fixed(w, 58.0)) { mut v =>
         write(mut v, "Recursos", 0.0, 0.0, w, 22.0, SEMIBOLD, l.text, LEFT)
-        write(mut v, "Qué usa cada app ahora y todo lo que ha usado desde que se abrió.", 0.0, 29.0, w, 13.0, REGULAR, l.muted, LEFT)
+        write(mut v, "Qué usa cada app ahora y desde que se abrió. 100 % de CPU son todos los núcleos.", 0.0, 29.0, w, 13.0, REGULAR, l.muted, LEFT)
     }
     if s.apps.is_empty() {
         gap_h(mut v, "aire", s.h * 0.2)
@@ -899,7 +899,7 @@ fn resources(mut v: ui.View<Msg>, s: State) {
         let (used, note) = if std.os.windows() { ("${memory_size(memory)} de ${memory_size(s.ram)}", if s.swap > 0 { "y ${memory_size(s.swap)} pasaron al disco (swap)" } else { "Nada pasó al disco" }) }
             else { ("${memory_size(memory)} en apps", if s.swap > 0 { "RAM ${memory_size(s.ram)}, swap ${memory_size(s.swap)}" } else { "RAM ${memory_size(s.ram)}, sin swap" }) }
         card(mut v, s, "memoria", card_w, "Memoria", used, note, .None, false, .None)
-        card(mut v, s, "cpu", card_w, "CPU", "${(cpu / s.cores.to_f64() + 0.5).to_u64()} % en uso", "Entre los ${s.cores} núcleos", .None, false, .None)
+        card(mut v, s, "cpu", card_w, "CPU", "${(of_all(cpu, s.cores) + 0.5).to_u64()} % en uso", "Entre los ${s.cores} núcleos", .None, false, .None)
         card(mut v, s, "apps", card_w, "Apps", "$open abiertas", "${s.apps.len() - open} en segundo plano, $processes procesos", .None, false, .None)
     }
     gap_h(mut v, "aire 1", 14.0)
@@ -936,6 +936,9 @@ fn resources(mut v: ui.View<Msg>, s: State) {
 
 const COLUMN: f32 = 104.0
 
+/// Parte de todo el equipo: 400 % de un núcleo es 40 % en uno de diez.
+fn of_all(cpu: f64, cores: u64) -> f64 { cpu / std.num.max(cores, 1).to_f64() }
+
 fn metric(a: AppUse, sort: Sort) -> f64 {
     match sort { .Now => a.cpu_now, .Memory => a.memory.to_f64(), .Total => a.cpu_ns.to_f64() }
 }
@@ -943,7 +946,7 @@ fn metric(a: AppUse, sort: Sort) -> f64 {
 fn app_row(mut v: ui.View<Msg>, s: State, a: AppUse, top: f64, w: f32) {
     let l = s.look
     let age = s.now - std.num.min(a.started, s.now)
-    let cpu = "${decimal(a.cpu_now)} %"
+    let cpu = "${decimal(of_all(a.cpu_now, s.cores))} %"
     let total = duration(a.cpu_ns / 1000000000)
     let style = row_style(mut v, s, l.surface, false, 8.0)
     v.row(a.path, ui.Box { style, align: .Center, pad: ui.Insets.xy(11.0, 0.0), ..fixed(w, 44.0) }) { mut v =>
