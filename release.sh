@@ -15,7 +15,6 @@ out="$PWD/build/release-$version"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$out"
-cp AVISOS.txt "$out/"
 ditto "$app" "$stage/$name.app"
 ln -s /Applications "$stage/Aplicaciones"
 hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "$name" -srcfolder "$stage" "$out/$name-$version-macos-arm64.dmg"
@@ -31,4 +30,5 @@ if [ $# -gt 0 ]; then
     [ "$(/usr/bin/openssl rsa -noout -modulus -in <(security find-generic-password -s "Akaname clave de Windows" -w | /usr/bin/openssl base64 -d -A) | cut -d= -f2)" = "$(cat "$stage/publica")" ] || { echo "La clave del llavero no es la de win.c" >&2; exit 1; }
 fi
 cd "$out"
-for f in "$name-$version"-*.dmg "$name-$version"-*.zip "$name-$version"-*.exe; do [ -f "$f" ] && shasum -a 256 "$f" | tee "$f.sha256"; done
+# Solo para verlas aquí: GitHub ya guarda la huella de cada archivo.
+shasum -a 256 "$name-$version"-*

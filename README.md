@@ -44,7 +44,7 @@ Necesitas un Mac con Apple Silicon (M1 o posterior) y macOS 15 o más nuevo.
 
 Al instalar una versión nueva, macOS puede volver a pedirte el permiso. Si Akaname ya sale en la lista y no funciona, quítala con «−» y arrástrala otra vez.
 
-Junto al `.dmg` hay un `.sha256` para comprobar la descarga con `shasum -a 256 -c`.
+Para comprobar la descarga, compara el resultado de `shasum -a 256` con la huella SHA-256 que GitHub muestra junto a cada archivo.
 
 ## Instalar en Windows
 

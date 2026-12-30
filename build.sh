@@ -8,7 +8,7 @@ app="build/$name.app"
 version=$(awk -F'"' '/version: /{print $2; exit}' package.blood)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 blood build akaname.main -o "$app/Contents/MacOS/$name" --release
-cp Akaname.icns "$app/Contents/Resources/"
+cp Akaname.icns AVISOS.txt "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
